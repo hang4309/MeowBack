@@ -32,14 +32,25 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           image="system-images;android-$API;google_apis;x86_64"
           sdkmanager "$image" "emulator" > "$RUNNER_TEMP/sdk.log"
-          echo no | avdmanager create avd -n preview -k "$image" -d pixel_6
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          device="$ANDROID_AVD_HOME/preview.avd"
+          echo no | avdmanager create avd -n preview -k "$image" -d pixel_6 -p "$device"
+          test -s "$device/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$device" "$API" > "$ANDROID_AVD_HOME/preview.ini"
+          emulator -list-avds | grep -x preview
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           adb start-server
-          emulator -avd preview -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-metrics -memory 3072 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator -avd preview -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader -no-metrics -memory 3072 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
-          trap 'tail -n 15 "$RUNNER_TEMP/emulator.log"; kill "$pid" || true' EXIT
-          timeout 300 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") = 1 ]]; do sleep 3; done'
+          trap 'tail -n 30 "$RUNNER_TEMP/emulator.log"; kill "$pid" || true' EXIT
+          deadline=$((SECONDS + 300))
+          until [[ $(timeout 8 adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") = 1 ]]; do
+            kill -0 "$pid"
+            (( SECONDS < deadline )) || exit 124
+            sleep 3
+          done
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb shell wm size 1080x2400
