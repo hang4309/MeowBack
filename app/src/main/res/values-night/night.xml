@@ -1,0 +1,11 @@
+<resources>
+    <color name="surface">#111B1B</color><color name="teal">#81DFC1</color>
+    <bool name="light">false</bool>
+    <style name="Meow" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:colorAccent">@color/teal</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

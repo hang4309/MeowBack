@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">喵击</string>
+    <string name="bridge">喵击 · X 识屏与回填</string>
+    <string name="explain">点悬浮球时读取 X 当前可见的帖子，按你的要求截取单帧或填入你选中的回复。仅限 com.twitter.android。不会发送或点赞。可随时关闭，改用分享或粘贴。</string>
+    <color name="surface">#F6F7F2</color>
+    <color name="teal">#00695A</color>
+    <bool name="light">true</bool>
+    <style name="Meow" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:colorAccent">@color/teal</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+        <item name="android:windowLightNavigationBar">@bool/light</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>
