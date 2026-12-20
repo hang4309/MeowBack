@@ -1,0 +1,48 @@
+name: Install signed preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/preview.yml'
+      - 'ci/preview.py'
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 34, 36]
+    env:
+      API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the published APK before installing
+        run: |
+          curl -fsSL --retry 3 -o preview.apk https://github.com/hang4309/MeowBack/releases/download/v1.0.0-preview.1/MeowBack-1.0.0.apk
+          echo '1627c88590dd1c2924d6053ca06230ff4b0c1e2ab21d0606af0655b41f3f4921  preview.apk' | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose preview.apk
+      - name: Start an empty emulator and test the preview offline
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-$API;google_apis;x86_64"
+          sdkmanager "$image" "emulator" > "$RUNNER_TEMP/sdk.log"
+          echo no | avdmanager create avd -n preview -k "$image" -d pixel_6
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          adb start-server
+          emulator -avd preview -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-metrics -memory 3072 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'tail -n 15 "$RUNNER_TEMP/emulator.log"; kill "$pid" || true' EXIT
+          timeout 300 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") = 1 ]]; do sleep 3; done'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell wm size 1080x2400
+          adb shell wm density 320
+          adb install preview.apk
+          python3 ci/preview.py || { adb logcat -b crash -d | tail -n 55; exit 1; }
