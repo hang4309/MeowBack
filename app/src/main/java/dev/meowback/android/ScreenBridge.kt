@@ -51,7 +51,10 @@ class ScreenBridge : AccessibilityService() {
 
     private var session = 0L
     private var pendingCapture = false
-    override fun onServiceConnected() { current = this }
+    override fun onServiceConnected() {
+        current = this
+        LinkStatus.changed()
+    }
     override fun onInterrupt() = revoke()
     private fun revoke() {
         session++
@@ -60,6 +63,7 @@ class ScreenBridge : AccessibilityService() {
     private fun disconnect() {
         if (current === this) {
             current = null
+            LinkStatus.changed()
             revoke()
         }
     }

@@ -102,6 +102,7 @@ class OverlayService : Service(), Host {
         try {
             startForeground(NOTIFY, notification())
             running = true
+            LinkStatus.changed()
             if (!Settings.canDrawOverlays(this)) {
                 hint("请在设置里允许喵击显示在其他应用上层")
                 stopSelf()
@@ -114,6 +115,7 @@ class OverlayService : Service(), Host {
     }
     override fun onDestroy() {
         running = false
+        LinkStatus.changed()
         ScreenBridge.onLeave = null
         runCatching { appOps.stopWatchingMode(watcher) }
         unregisterReceiver(receiver)

@@ -32,11 +32,15 @@ if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true" or not any(
             shell("getprop", key) == "1" for key in ("ro.kernel.qemu", "ro.boot.qemu")):
         raise SystemExit("Use a clean GitHub Actions emulator for this test.")
+    groups = {
+        "drafts": ("empty", "occupied", "pending", "blank", "late", "cancel", "multiline"),
+        "protection": ("wrong", "search", "newpost", "stale", "switch", "multiple", "password"),
+    }
+    group = os.environ.get("TEST_GROUP")
+    modes = groups[group] if group else groups["drafts"] + groups["protection"]
     failed = []
     try:
-        for mode in ("empty", "occupied", "wrong", "pending", "blank", "late",
-                     "search", "newpost", "cancel", "stale", "switch",
-                     "multiple", "password", "multiline"):
+        for mode in modes:
             try:
                 run(mode)
             except (AssertionError, subprocess.SubprocessError) as error:
