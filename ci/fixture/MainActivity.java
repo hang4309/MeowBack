@@ -12,6 +12,26 @@ public final class MainActivity extends Activity {
     private TextView post;
     private TextView recipient;
     private EditText reply;
+    private EditText other;
+    volatile boolean resumed;
+
+    @Override protected void onResume() { super.onResume(); resumed = true; }
+    @Override protected void onPause() { resumed = false; super.onPause(); }
+
+    void addEditor() {
+        other = new EditText(this);
+        other.setHint("Post your reply");
+        other.setShowSoftInputOnFocus(false);
+        ((LinearLayout)reply.getParent()).addView(other, -1, -2);
+        reply.requestFocus();
+    }
+
+    boolean secondFieldEmpty() { return other != null && other.length() == 0; }
+
+    void switchToPassword() {
+        reply.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    }
 
     void changeRecipient() { recipient.setText("Replying to @another"); }
 

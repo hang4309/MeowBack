@@ -35,7 +35,8 @@ if __name__ == "__main__":
     failed = []
     try:
         for mode in ("empty", "occupied", "wrong", "pending", "blank", "late",
-                     "search", "newpost", "cancel", "stale"):
+                     "search", "newpost", "cancel", "stale", "switch",
+                     "multiple", "password", "multiline"):
             try:
                 run(mode)
             except (AssertionError, subprocess.SubprocessError) as error:

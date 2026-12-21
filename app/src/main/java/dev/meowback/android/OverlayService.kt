@@ -394,6 +394,11 @@ class OverlayService : Service(), Host {
         val ticket = ++epoch
         fun attempt(retry: Boolean) {
             if (ticket != epoch || !ready() || editor !== panel || ScreenBridge.current !== bridge) return
+            if (!panel.canInsert(target)) {
+                panel.reportFill("内容或连接已变化，已停止填入，请重新确认")
+                sheet()
+                return
+            }
             val outcome = bridge.insert(target, english)
             when {
                 outcome == InsertResult.FILLED -> {

@@ -211,7 +211,7 @@ class ScreenBridge : AccessibilityService() {
 
     /** No node survives this call. Once ACTION_SET_TEXT is attempted, callers must not retry. */
     fun insert(target: Target, english: String): InsertResult {
-        if (english.isBlank() || english.length > 12000 || english.any { it.isISOControl() }) return InsertResult.UNSAFE
+        if (english.isBlank() || english.length > 12000 || english.any { it.isISOControl() && it != '\n' }) return InsertResult.UNSAFE
         var attempted = false
         return try {
             scan { s, window ->

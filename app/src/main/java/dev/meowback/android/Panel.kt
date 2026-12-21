@@ -94,6 +94,9 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private val destination = c.label("", 12, false, palette.muted)
     private val submit = action("生成 3 条", true) { generate() }
     private val cancel = action("取消") { abort(); message("已取消，已产生的用量可能计费") }
+    private val discard = row()
+    private val discardLabel = c.label("", 14, true, palette.warn)
+    private var discardAll = false
     private val contextCard = card()
     private val preview = c.label("", 15, true)
     private val contextInputs = column()
@@ -137,7 +140,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         badge.ellipsize = TextUtils.TruncateAt.END
         badge.setOnClickListener { chooseModel() }
         top.cell(badge, 1f)
-        top.cell(action("新一条") { reset(); if (!share) host.collapse() })
+        top.cell(action("新一条") { askToClear(true) })
         if (!share) top.cell(action("缩放") { host.expand() })
         top.cell(action(if (share) "关闭" else "收起") { host.collapse() })
         root.put(top)
@@ -185,7 +188,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         }
         val promptHead = row()
         promptHead.cell(c.label("我的观点", 16, true), 1f)
-        promptHead.cell(action("清空") { intent.setText("") })
+        promptHead.cell(action("清空") { askToClear(false) })
         promptHead.cell(action("风格设置") { options.show(options.visibility != VISIBLE) })
         body.put(promptHead, 6)
         body.put(intent, 4)
@@ -202,6 +205,17 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         notice.maxLines = 3
         notice.pad(14, 3)
         root.put(notice); notice.show(false)
+        discard.pad(12, 3)
+        discard.cell(discardLabel, 1f)
+        discard.cell(action("保留", true) { discard.show(false) })
+        discard.cell(action("确认清空") {
+            if (discard.visibility == VISIBLE) {
+                discard.show(false)
+                if (discardAll) clearRound() else intent.setText("")
+            }
+        })
+        root.put(discard)
+        discard.show(false)
         val bottom = row().apply { pad(12, 7) }
         destination.setOnClickListener { chooseModel() }
         destination.maxLines = 3
@@ -210,6 +224,21 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         bottom.cell(submit)
         root.put(bottom)
         updateSummary()
+    }
+
+    private fun clearRound() {
+        reset()
+        if (!share) host.collapse()
+    }
+
+    private fun askToClear(all: Boolean) {
+        if (disposed) return
+        if (all && !hasDraft()) { clearRound(); return }
+        if (!all && intent.length() == 0) return
+        revokePending()
+        discardAll = all
+        discardLabel.text = if (all) "清空本轮？" else "清空观点？"
+        discard.show(true)
     }
 
     private fun message(s: String) {
@@ -505,6 +534,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         listOf(intent, author, original, quotation).plus(parents).any { it.value().isNotBlank() }
 
     private fun edited() {
+        discard.show(false)
         val cancelled = state.busy
         abort()
         revokePending()
@@ -525,6 +555,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
 
     private fun generate(note: String = "", previous: String = "") {
         if (disposed || state.busy) return
+        discard.show(false)
         if (localDemo) { reset(); return }
         if (waitingForTarget) {
             message("请先点选要回复的帖子")
@@ -534,6 +565,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         val p = profile() ?: return host.settings()
         if (p != lastProfile) { changed(); message("连接已变化，请确认发送地址后重试"); return }
         if (intent.value().isBlank()) { message("先输入你的观点"); intent.requestFocus(); return }
+        if (intent.length() > 6000) { message("请将观点缩短到 6000 字符以内"); return }
         if (!standalone && image == null && original.value().isBlank()) {
             message("请选择原帖，或点「只翻译我的话」")
             scroll.smoothScrollTo(0,0); return
@@ -622,6 +654,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     }
 
     private fun drawResults(items: List<Item>) {
+        discard.show(false)
         replies.removeAllViews()
         stale = false
         version.show(false)
@@ -674,6 +707,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
                 back.show(!localDemo && en != oldEnglish)
             }
             english.watch {
+                discard.show(false)
                 if (state.busy) { abort(); message("已取消请求，已产生的用量可能计费") }
                 revokePending()
                 update()
@@ -695,6 +729,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
                 controls.cell(action("填入 X", true) {
                     withDraft(true) { text ->
                         if (waitingForTarget) message("请先完成换帖")
+                        else if (!canInsert(selected)) message("请先确认保留本轮，或重新生成")
                         else if (ScreenBridge.current == null) host.linkSettings()
                         else { revokePending(); host.fill(selected, text) }
                     }
@@ -725,16 +760,21 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         host.pendingChanged()
     }
 
+    // Recheck at handoff, including a retry after the keyboard releases focus.
+    internal fun canInsert(target: Target): Boolean =
+        !disposed && !stale && !state.busy && !waitingForTarget &&
+            discard.visibility != VISIBLE && lock == target && lastProfile == profile()
+
     internal fun stage(target: Target, text: String) {
         revokePending()
-        if (disposed || stale || lock != target) return
+        if (!canInsert(target) || text.isBlank()) return
         prepared = target to text
         pendingUntil = SystemClock.elapsedRealtime() + 60_000
         main.postDelayed(expire, 60_000)
     }
 
-    internal fun awaitingTap(): Boolean = prepared != null && !disposed && !stale &&
-        SystemClock.elapsedRealtime() < pendingUntil && lock == prepared?.first && lastProfile == profile()
+    internal fun awaitingTap(): Boolean =
+        SystemClock.elapsedRealtime() < pendingUntil && prepared?.let { canInsert(it.first) } == true
 
     internal fun takePending(): Pair<Target, String>? {
         val result = if (awaitingTap()) prepared else null

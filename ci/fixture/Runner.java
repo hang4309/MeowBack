@@ -19,6 +19,7 @@ public final class Runner extends Instrumentation {
     private static final String APP = "dev.meowback.android.linked";
     private static final String HOST = "dev.meowback.fixture";
     private static final String RESPONSE = "That is quite a jump.";
+    private static final String MULTILINE = "A sharp rise.\nWill it last?";
     private static final String POST = "The price went up again.";
     private final Set<String> labels = new LinkedHashSet<>();
     private UiAutomation ui;
@@ -111,11 +112,33 @@ public final class Runner extends Instrumentation {
         if (!actual[0].equals(expected)) throw new AssertionError("Fixture draft did not match expectation");
     }
 
+    private void waitUntilResumed(MainActivity screen, boolean expected) {
+        long deadline = SystemClock.elapsedRealtime() + 8000;
+        while (screen.resumed != expected) {
+            if (SystemClock.elapsedRealtime() > deadline) throw new AssertionError("Activity switch timed out");
+            SystemClock.sleep(100);
+        }
+        SystemClock.sleep(900);
+    }
+
+    private void leaveAndReturn(MainActivity screen) {
+        phase = "switch away from pending reply";
+        // Use the Settings landing page only. Never inspect labels or modify settings.
+        runOnMainSync(() -> screen.startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS)));
+        waitUntilResumed(screen, false);
+        phase = "return to original reply";
+        if (!ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            throw new AssertionError("Could not navigate back");
+        waitUntilResumed(screen, true);
+        await("pending revoked on app change", APP, a -> value(a.getContentDescription()).contains("点开回复"));
+    }
+
     private void exercise() {
         click("开启悬浮球");
         phase = "start test host";
-        boolean pending = mode.equals("pending") || mode.equals("cancel");
-        boolean writes = mode.equals("empty") || mode.equals("pending") || mode.equals("blank");
+        boolean revoked = mode.equals("cancel") || mode.equals("switch");
+        boolean pending = mode.equals("pending") || revoked;
+        boolean writes = mode.equals("empty") || mode.equals("pending") || mode.equals("blank") || mode.equals("multiline");
         Intent host = new Intent(getTargetContext(), MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 .putExtra("mode", pending ? "pending" : mode.equals("occupied") ? "occupied" : "empty");
@@ -134,13 +157,22 @@ public final class Runner extends Instrumentation {
         }
         setOpinion("Too expensive");
         click("生成 3 条");
-        await("synthetic answer", APP, a -> RESPONSE.equals(value(a.getText())));
+        AccessibilityNodeInfo candidate = await("synthetic answer", APP, a -> RESPONSE.equals(value(a.getText())));
         // Changes here happen after the preview appeared, before the user chooses Fill.
         switch (mode) {
             case "wrong": runOnMainSync(screen::changeRecipient); break;
             case "newpost": runOnMainSync(screen::changePost); break;
             case "late": runOnMainSync(screen::enterDraft); break;
             case "search": runOnMainSync(screen::switchToSearch); break;
+            case "password": runOnMainSync(screen::switchToPassword); break;
+            case "multiple": runOnMainSync(screen::addEditor); break;
+            case "multiline":
+                Bundle edited = new Bundle();
+                edited.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, MULTILINE);
+                if (!candidate.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, edited))
+                    throw new AssertionError("Reply editing failed");
+                await("edited reply", APP, a -> MULTILINE.equals(value(a.getText())));
+                break;
             case "stale":
                 scroll(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
                 setOpinion("On second thought, this is fair.");
@@ -158,12 +190,13 @@ public final class Runner extends Instrumentation {
                     throw new AssertionError("Pending long press refused");
                 await("badge cancelled", APP, a -> value(a.getContentDescription()).contains("点开回复"));
             }
+            if (mode.equals("switch")) leaveAndReturn(screen);
             runOnMainSync(screen::showReply);
             await("new reply field", HOST, a -> a.isFocused() &&
                     (HOST + ":id/reply_text").equals(a.getViewIdResourceName()));
             SystemClock.sleep(400);
             assertDraft(screen, "");
-            if (mode.equals("cancel")) {
+            if (revoked) {
                 click("点开回复");
                 await("draft still available", APP, a -> "填入 X".equals(value(a.getText())));
                 click("收起");
@@ -173,7 +206,7 @@ public final class Runner extends Instrumentation {
             switch (mode) {
                 case "occupied": case "late": reason = "回复框里已有内容"; break;
                 case "stale": reason = "旧结果只可复制"; break;
-                case "search": reason = "当前不是唯一可写"; break;
+                case "multiple": case "password": case "search": reason = "当前不是唯一可写"; break;
                 default: reason = "原帖或回复对象未匹配";
             }
             await("refusal", APP, a -> value(a.getText()).contains(reason));
@@ -182,10 +215,16 @@ public final class Runner extends Instrumentation {
         // Verify the host EditText itself, not just a preview in the overlay.
         phase = "verify final draft";
         SystemClock.sleep(1700);
-        String expected = writes ? RESPONSE : mode.equals("occupied") ? "Original draft" :
+        String expected = mode.equals("multiline") ? MULTILINE : writes ? RESPONSE :
+                mode.equals("occupied") ? "Original draft" :
                 mode.equals("late") ? "Still typing" : "";
         assertDraft(screen, expected);
+        if (mode.equals("multiple")) {
+            boolean[] untouched = {false};
+            runOnMainSync(() -> untouched[0] = screen.secondFieldEmpty());
+            if (!untouched[0]) throw new AssertionError("Secondary editor was modified");
+        }
         if (writes) await("visible inserted reply", HOST, a ->
-                (HOST + ":id/reply_text").equals(a.getViewIdResourceName()) && RESPONSE.equals(value(a.getText())));
+                (HOST + ":id/reply_text").equals(a.getViewIdResourceName()) && expected.equals(value(a.getText())));
     }
 }
