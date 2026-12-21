@@ -1,4 +1,5 @@
 <resources>
     <item type="id" name="tweet_row" />
+    <item type="id" name="tweet_text" />
     <item type="id" name="reply_text" />
 </resources>

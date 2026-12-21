@@ -17,7 +17,9 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.view.accessibility.AccessibilityWindowInfo as Win
 
-data class ReadResult(val targets: List<Target> = emptyList(), val message: String = "")
+data class ReadResult(
+    val targets: List<Target> = emptyList(), val message: String = "", val retryIfEmpty: Boolean = false
+)
 
 enum class InsertResult(val message: String) {
     FILLED("已填入 X 草稿，请核对后自行发送"),
@@ -58,7 +60,9 @@ class ScreenBridge : AccessibilityService() {
         var onLeave: (() -> Unit)? = null
         private val rowId = Regex("""(?i)^(?:tweet|tweet_view|tweet_row|tweet_container|timeline_item|post_card|status_row|tweet_cell|tweet_detail|tweet_item|post_row)$""")
         private val skipId = Regex("""(?i)toolbar|bottom_nav|navigation_bar|tab_bar|action_bar|like_count|retweet_count|reply_count|view_count|bookmark_count|tweet_stats?(?:$|_)|timestamp|tweet_actions|composer_controls|bottom_bar|navigation_rail|tab_layout|tweet_footer|tweet_metrics|tweet_action_bar|verified_badge|profile_image|profile_avatar""")
-        private val bodyId = Regex("""(?i)^(?:tweet_text|tweet_body|tweet_content_text|post_text|status_text|tweet_text_view|tweet_detail_text|tweet_text_content)$""")
+        private val bodyId = Regex("""(?i)^(?:tweet_text|tweet_body|tweet_content_text|post_text|status_text|tweet_text_view|tweet_detail_text|tweet_text_content|tweet_text_container|post_body|tweet_text_block|tweet_text_layout|longform_text|article_body)$""")
+        private val mediaId = Regex("""(?i)^(?:(?:tweet|post|status|inline|attachment)_)?(?:photo|image|media|gallery|video_thumbnail)(?:_view|_image|_photo|_container|_thumbnail|_preview|_alt_text)?$""")
+        private val decorativeId = Regex("""(?i)avatar|profile|toolbar|badge|action|verified|icon|button|logo|sticker_picker""")
         private fun editorLabel(n: Node): String = listOfNotNull(
             n.viewIdResourceName?.substringAfterLast('/'), n.hintText, n.contentDescription,
             if (n.isShowingHintText) n.text else null
@@ -145,7 +149,10 @@ class ScreenBridge : AccessibilityService() {
     }
 
     /** Fresh bounded traversal. Keep at most one editable node until this call returns. */
-    private class Snapshot {
+    internal class Snapshot(
+        private val forRead: Boolean = false,
+        private val fieldsOnly: Boolean = false
+    ) {
         val parts = mutableListOf<Piece>()
         var count = 0
         var editorCount = 0
@@ -153,9 +160,42 @@ class ScreenBridge : AccessibilityService() {
         var editor: Node? = null
         var complete = true
         var chars = 0
-        private val until = SystemClock.uptimeMillis() + 280
-        fun visit(n: Node, screen: Rect, depth: Int = 0, row: Int = 0, quote: Boolean = false) {
-            if (++count > 450 || depth > 30 || chars > 28000 || SystemClock.uptimeMillis() >= until) {
+        var truncated = false
+        private var editorsSeen = 0
+        private val maxChars = if (forRead) 75_000 else 28_000
+        private val maxNodes = if (forRead) 900 else 450
+        private val maxDepth = if (forRead) 44 else 30
+        private val until = SystemClock.uptimeMillis() + if (forRead) 460 else 280
+
+        private fun append(piece: Piece) {
+            val remaining = minOf(maxChars - chars, 30_000)
+            val text = clippedText(piece.value, remaining.coerceAtLeast(0))
+            val cut = text.length < piece.value.length
+            if (cut) truncated = true
+            if (text.isEmpty()) return
+            chars += text.length
+            parts += piece.copy(value = text, clipped = piece.clipped || cut)
+        }
+
+        // Text spans may each be an accessibility node. Preserve repeated emoji,
+        // links and mentions as literal body text, including lines resembling UI.
+        private fun joinSpans(spans: List<Piece>): String = buildString {
+            var previous: Piece? = null
+            for (span in spans.sortedWith(compareBy<Piece>({ it.top }, { it.left }))) {
+                val last = previous
+                if (last != null) {
+                    if (span.top - last.top > 5) append('\n')
+                    else if (last.value.last().isLetterOrDigit() || span.value.first().isLetterOrDigit() ||
+                        span.value.startsWith('@') || span.value.startsWith('#')) append(' ')
+                }
+                append(span.value)
+                previous = span
+            }
+        }
+
+        fun visit(n: Node, screen: Rect, depth: Int = 0, row: Int = 0, quote: Boolean = false,
+                  inBody: Boolean = false, ignoreLabels: Boolean = false) {
+            if (++count > maxNodes || depth > maxDepth || SystemClock.uptimeMillis() >= until) {
                 complete = false
                 return
             }
@@ -163,45 +203,67 @@ class ScreenBridge : AccessibilityService() {
             val bounds = Rect().also { n.getBoundsInScreen(it) }
             val visible = n.isVisibleToUser && Rect.intersects(bounds, screen)
             if (n.isEditable || n.isPassword) {
+                // A merged parent label can include its editor. Never use it even
+                // when the editor itself is outside the visible rectangle.
+                editorsSeen++
                 if (visible) {
                     editorCount++
                     if (n.isPassword || TweetParser.forbiddenEditor(editorLabel(n))) privateField = true
-                    else if (editorCount == 1 && n.isEditable) editor = Node.obtain(n)
+                    else if (!forRead && !fieldsOnly && editorCount == 1 && n.isEditable) editor = Node.obtain(n)
                 }
                 return
             }
             val id = n.viewIdResourceName.orEmpty().substringAfterLast('/')
-            if (skipId.containsMatchIn(id) || n.className?.endsWith("Toolbar") == true) return
+            val rowNode = rowId.matches(id) || n.collectionItemInfo != null
+            // Skip off-screen timeline rows on text reads only. Never prune a
+            // subtree during the write check or a capture privacy check.
+            if (forRead && !fieldsOnly && rowNode && !visible && !bounds.isEmpty &&
+                !Rect.intersects(bounds, screen)) return
+            val skip = fieldsOnly || ignoreLabels || skipId.containsMatchIn(id) || n.className?.endsWith("Toolbar") == true
             val quoted = quote || id.contains("quote", true)
-            val group = if (!quoted && row == 0 && (rowId.matches(id) || n.collectionItemInfo != null)) count else row
+            val group = if (!quoted && !inBody && row == 0 && rowNode) count else row
+            val container = bodyId.matches(id)
+            val body = inBody || container
             val before = parts.size
-            val editorsBefore = editorCount
+            val editorsBefore = editorsSeen
+            val oldChars = chars
             for (i in 0 until n.childCount) {
-                if (!complete) break
+                if (!complete || (fieldsOnly && privateField)) break
                 val child = n.getChild(i) ?: continue
-                try { visit(child, screen, depth + 1, group, quoted) } finally { child.recycle() }
+                try { visit(child, screen, depth + 1, group, quoted, body, skip) } finally { child.recycle() }
             }
-            if (!visible || n.isCheckable || parts.size != before || editorCount > editorsBefore) return
-            // Prefer actual leaf labels to merged parent descriptions to suppress duplicates.
+            if (skip || !visible || n.isCheckable || editorsSeen != editorsBefore || !complete) return
+            if (parts.size != before && !container) return
             val text = n.text?.toString()?.trim().orEmpty()
-            val desc = if (text.isEmpty()) n.contentDescription?.toString()?.trim().orEmpty() else ""
-            val value = text.ifBlank { desc }
-            if (n.className?.endsWith("Button") == true &&
-                !value.contains('@') && !bodyId.matches(id)) return
-            if (value.isNotBlank()) {
-                if (value.length > 28000 || chars + value.length > 28000) {
-                    complete = false
-                    return
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val media = !body && desc.isNotEmpty() && !decorativeId.containsMatchIn(id) &&
+                (mediaId.matches(id) || (group != 0 && n.className?.endsWith("ImageView") == true))
+            val fromDescription = text.isEmpty() || media ||
+                (container && desc.length > text.length && desc.contains(text))
+            var value = if (fromDescription) desc else text
+            var clipped = !screen.contains(bounds)
+            if (parts.size > before) {
+                val spans = parts.subList(before, parts.size)
+                if (spans.any { it.quoted != quoted || it.media || it.group != group }) return
+                // Only a known post-body container may replace its own link nodes.
+                // A missing or shorter generic label must not erase the spans.
+                val joined = joinSpans(spans)
+                if (value.isBlank() || (joined.length > value.length && spans.any { !value.contains(it.value) })) {
+                    value = joined
+                    clipped = clipped || spans.any { it.clipped }
                 }
-                chars += value.length
-                parts += Piece(value, bounds.top, bounds.left, group, quoted,
-                    desc.isNotEmpty(), !screen.contains(bounds), bodyId.matches(id))
+                spans.clear()
+                chars = oldChars
             }
+            if (value.isBlank()) return
+            if (n.className?.endsWith("Button") == true && !value.contains('@') && !body && !media) return
+            append(Piece(value, bounds.top, bounds.left, group, quoted, fromDescription && !body && !media,
+                clipped, body || media, media = media))
         }
     }
 
-    private fun <T> scan(block: (Snapshot, Int) -> T): T? = withX { root, rect ->
-        val snapshot = Snapshot()
+    private fun <T> scan(forRead: Boolean = false, block: (Snapshot, Int) -> T): T? = withX { root, rect ->
+        val snapshot = Snapshot(forRead)
         try {
             snapshot.visit(root, rect)
             block(snapshot, root.windowId)
@@ -211,19 +273,19 @@ class ScreenBridge : AccessibilityService() {
     }
 
     fun inspect(): ReadResult = runCatching {
-        scan { s, _ ->
+        scan(forRead = true) { s, _ ->
             if (s.privateField) return@scan ReadResult(message = "已跳过搜索、私信或密码输入界面。请打开要回复的帖子")
-            val targets = TweetParser.parse(s.parts, !s.complete || s.editorCount > 1)
+            val targets = TweetParser.parse(s.parts, !s.complete || s.truncated || s.editorCount > 1)
             val message = when {
-                targets.isEmpty() -> "X 暂未提供正文。请打开帖子详情，让作者和正文可见后再读"
-                !s.complete -> "页面内容较多，请核对要回复的片段"
+                targets.isEmpty() -> "没读到正文。可以点「看图」，或展开帖子后再读"
+                !s.complete || s.truncated -> "页面内容较多，请核对要回复的片段"
                 targets.size > 1 -> "选一条要回复的帖子"
                 !targets.first().certain -> "请核对当前可见的帖子"
                 else -> ""
             }
-            ReadResult(targets, message)
-        } ?: ReadResult(message = "请全屏打开 X 的帖子或回复框，再读取当前帖")
-    }.getOrElse { ReadResult(message = "X 画面正在变化，请稍后重新读取") }
+            ReadResult(targets, message, retryIfEmpty = targets.isEmpty())
+        } ?: ReadResult(message = "请全屏打开 X 的帖子或回复框，再读取当前帖", retryIfEmpty = true)
+    }.getOrElse { ReadResult(message = "X 画面正在变化，请稍后重新读取", retryIfEmpty = true) }
 
     private fun Node.writable(window: Int): Boolean =
         windowId == window && packageName?.toString() == X && isEnabled && isVisibleToUser &&
@@ -231,11 +293,12 @@ class ScreenBridge : AccessibilityService() {
 
     /** No node survives this call. Once ACTION_SET_TEXT is attempted, callers must not retry. */
     fun insert(target: Target, english: String): InsertResult {
+        if (target.partial || target.media) return InsertResult.WRONG_TARGET
         if (english.isBlank() || english.length > 12000 || english.any { it.isISOControl() && it != '\n' }) return InsertResult.UNSAFE
         var attempted = false
         return try {
             scan { s, window ->
-                if (!s.complete || s.privateField || s.editorCount > 1) return@scan InsertResult.UNSAFE
+                if (!s.complete || s.truncated || s.privateField || s.editorCount > 1) return@scan InsertResult.UNSAFE
                 val e = s.editor ?: return@scan if (TweetParser.stillVisible(target, s.parts))
                     InsertResult.OPEN_REPLY else InsertResult.WRONG_TARGET
                 if (!e.refresh()) return@scan InsertResult.RETRY
@@ -263,11 +326,16 @@ class ScreenBridge : AccessibilityService() {
     private data class Frame(val id: Int, val bounds: Rect, val safe: Rect)
     private fun frame(): Frame? = useWindows { list ->
         val app = permitted(list) ?: return@useWindows null
+        val bounds = Rect().also { app.getBoundsInScreen(it) }
         val root = app.root ?: return@useWindows null
         try {
             if (root.packageName?.toString() != X || root.windowId != app.id) return@useWindows null
+            // Check before capture and again before exposing the resulting frame.
+            // Do not collect post or editor text in a screenshot privacy check.
+            val fields = Snapshot(forRead = true, fieldsOnly = true)
+            fields.visit(root, bounds)
+            if (fields.privateField || !fields.complete) return@useWindows null
         } finally { root.recycle() }
-        val bounds = Rect().also { app.getBoundsInScreen(it) }
         val metrics = getSystemService(WindowManager::class.java).currentWindowMetrics
         val safe = Rect(metrics.bounds)
         val inset = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -319,7 +387,7 @@ class ScreenBridge : AccessibilityService() {
 
     fun capture(callback: (Bitmap?, String) -> Unit) {
         if (pendingCapture) return callback(null, "上一次截图尚未完成")
-        val expected = runCatching { frame() }.getOrNull() ?: return callback(null, "请全屏打开 X，收起键盘和其他浮窗后再圈图，或分享截图。")
+        val expected = runCatching { frame() }.getOrNull() ?: return callback(null, "请全屏打开 X 帖子并收起键盘。搜索、私信、密码框或无法核对的页面不支持圈图。")
         val ticket = session
         pendingCapture = true
         val listener = object : TakeScreenshotCallback {

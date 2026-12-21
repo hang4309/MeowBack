@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [drafts, protection]
+        group: [reading, drafts, protection]
     env:
       TEST_GROUP: ${{ matrix.group }}
       API: 36

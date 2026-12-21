@@ -64,6 +64,115 @@ class ApiTest {
         assertTrue(body.getJSONObject("response_format").has("json_schema"))
     }
 
+    @Test fun longMainPostOrderedThreadAndImagesUseBothWireFormats() {
+        val prompt = q.copy(
+            target = "原帖😸".repeat(7500), quote = "引用 A", parents = listOf("上文一", "上文二"),
+            thread = listOf(Target("@two", "第一段", "引用 B", true), Target("@one", "第二段\n😾")),
+            image = byteArrayOf(1,2,3), extraImages = listOf(byteArrayOf(-119), byteArrayOf(4), byteArrayOf(5))
+        )
+        val expected = listOf("jpeg;base64,AQID", "png;base64,iQ==", "jpeg;base64,BA==", "jpeg;base64,BQ==")
+        for (responses in listOf(true, false)) {
+            enqueue(if (responses) reply() else
+                """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(valid)}}}]}""")
+            api().run(profile.copy(responses = responses, vision = true), "dummy", prompt)
+            val payload = body()
+            val user = if (responses) payload.getJSONArray("input").getJSONObject(0)
+                else payload.getJSONArray("messages").getJSONObject(1)
+            val content = user.getJSONArray("content")
+            assertEquals(5, content.length())
+            val text = JSONObject(content.getJSONObject(0).getString("text"))
+            assertEquals(prompt.target, text.getJSONObject("target").getString("text"))
+            assertEquals(prompt.author, text.getJSONObject("target").getString("author"))
+            assertEquals(prompt.quote, text.getString("quote"))
+            assertEquals("上文二", text.getJSONArray("parents").getString(1))
+            val thread = text.getJSONArray("thread")
+            assertEquals(2, thread.length())
+            prompt.thread.forEachIndexed { index, t ->
+                val post = thread.getJSONObject(index)
+                assertEquals(setOf("author", "text", "quote"), post.keys().asSequence().toSet())
+                assertEquals(t.author, post.getString("author"))
+                assertEquals(t.text, post.getString("text"))
+                assertEquals(t.quote, post.getString("quote"))
+            }
+            expected.forEachIndexed { index, suffix ->
+                val item = content.getJSONObject(index + 1)
+                assertEquals(if (responses) "input_image" else "image_url", item.getString("type"))
+                val url = if (responses) item.getString("image_url") else item.getJSONObject("image_url").getString("url")
+                assertEquals("data:image/$suffix", url)
+            }
+        }
+    }
+
+    @Test fun standaloneAndBackTranslationExcludeEverySourceEvenWithOldAttachments() {
+        val prompt = q.copy(
+            target = "private-main", author = "@private-main", quote = "private-quote",
+            parents = listOf("private-parent"), thread = listOf(Target("@private-user","private-text")),
+            image = byteArrayOf(1,2,3), extraImages = listOf(byteArrayOf(4,5))
+        )
+        for (responses in listOf(true, false)) for (mode in listOf("translateBack","standalone")) {
+            val output = if (mode == "translateBack") """{"zh":"真的？"}""" else valid
+            enqueue(if (responses) reply(output) else
+                """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(output)}}}]}""")
+            api().run(profile.copy(responses = responses, vision = false), "dummy",
+                prompt.copy(mode = mode, previousEnglish = "Really?"))
+            val packet = body()
+            assertFalse(packet.toString().contains("private-"))
+            assertFalse(packet.toString().contains("data:image"))
+            val user = if (responses) {
+                val content = packet.getJSONArray("input").getJSONObject(0).getJSONArray("content")
+                assertEquals(1, content.length())
+                JSONObject(content.getJSONObject(0).getString("text"))
+            } else JSONObject(packet.getJSONArray("messages").getJSONObject(1).getString("content"))
+            for (field in listOf("target", "quote", "parents", "thread")) assertFalse(user.has(field))
+            if (mode == "translateBack") assertEquals(1, user.length())
+        }
+    }
+
+    @Test fun aggregateTextBoundsIncludeAuthorsAndQuotesAndRejectBeforeNetwork() {
+        val full = "a".repeat(30000)
+        val exact = q.copy(target = full, author = "@a", quote = full, parents = listOf("p".repeat(6000)),
+            thread = listOf(Target("@b", "c".repeat(8995), "q")))
+        assertNull(exact.materialError())
+        assertNull(q.copy(thread = List(12) { Target("@user", full.take(50)) }).materialError())
+        assertNull(q.copy(thread = listOf(Target("@b",full,full))).materialError())
+        val bad = listOf(
+            exact.copy(author = "@aa"),
+            exact.copy(thread = listOf(exact.thread.first().copy(author = "@bb"))),
+            q.copy(target = full + "x"), q.copy(quote = full + "x"),
+            q.copy(thread = listOf(Target("@b", full + "x"))),
+            q.copy(thread = listOf(Target("@b", "x", full + "x"))),
+            q.copy(thread = List(13) { Target("@b", "x") }),
+            q.copy(parents = listOf("x".repeat(6001))),
+            q.copy(intentZh = "x".repeat(6001))
+        )
+        for (prompt in bad) {
+            assertNotNull(prompt.materialError())
+            assertEquals(prompt.materialError(), failure { api().run(profile, "dummy", prompt) })
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun perImageAndCombinedLimitsAreCheckedBeforeSendingAnything() {
+        val mib = 1024 * 1024
+        val large = ByteArray(3 * mib)
+        val exact = q.copy(image = large, extraImages = listOf(large, ByteArray(2 * mib)))
+        assertNull(exact.materialError())
+        val bad = listOf(
+            exact.copy(extraImages = exact.extraImages + listOf(byteArrayOf(1))),
+            q.copy(image = ByteArray(3 * mib + 1)),
+            q.copy(extraImages = listOf(ByteArray(0))),
+            q.copy(image = byteArrayOf(1), extraImages = List(4) { byteArrayOf(2) }),
+            q.copy(extraImages = List(5) { byteArrayOf(1) })
+        )
+        for (prompt in bad) {
+            assertNotNull(prompt.materialError())
+            assertEquals(prompt.materialError(), failure { api().run(profile.copy(vision = true), "dummy", prompt) })
+        }
+        val extraOnly = q.copy(extraImages = listOf(byteArrayOf(1)))
+        assertTrue(failure { api().run(profile, "dummy", extraOnly) }.contains("支持图片"))
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun streamsSplitIntoSingleBytesWithMultilineData() {
         val parts=valid.chunked(34)
         for (r in listOf(false,true)) {

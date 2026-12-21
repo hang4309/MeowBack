@@ -103,6 +103,7 @@ interface Host {
     fun expand()
     fun settings()
     fun capture()
+    fun previewScreen() = capture()
     fun fill(target: Target, english: String)
     fun copy(text: String, collapse: Boolean)
 }

@@ -128,4 +128,96 @@ class TweetParserTest {
         assertTrue(ok(label = "tweet_reply_text"))
         assertTrue(ok(label = "回覆"))
     }
+
+    @Test fun longTextPreservesEmojiAndNeverWritesATruncatedMatch() {
+        val exact = "文".repeat(29_998) + "😾"
+        val large = "文".repeat(29_999) + "😾超长"
+        fun parts(value: String) = listOf(
+            row("@sample", 1), row(value, 2).copy(body = true), row("Replying to @sample", 3)
+        )
+        val original = TweetParser.parse(parts(exact)).single()
+        assertTrue(original.certain)
+        assertEquals(exact, original.text)
+        assertTrue(TweetParser.canInsert(original, parts(exact), "Reply", 1, true, true))
+        val cut = TweetParser.parse(parts(large)).single()
+        assertTrue(cut.partial)
+        assertFalse(cut.certain)
+        assertEquals(29_999, cut.text.length)
+        assertFalse(cut.text.last().isHighSurrogate())
+        assertFalse(TweetParser.canInsert(cut, parts(cut.text), "Reply", 1, true, true))
+        assertFalse(TweetParser.canInsert(cut.copy(partial = false), parts(large), "Reply", 1, true, true))
+        assertFalse(TweetParser.stillVisible(cut, parts(cut.text)))
+    }
+
+    @Test fun mergedMetadataIsNotProseAndCommasInsideTextArePreserved() {
+        val parts = listOf(
+            row("𝓐 ✨, @dev, Verified account, 4 hours ago, Wait, what，again? 😹, 3 replies, 1.2K views", 1).copy(merged = true),
+            row("小喵，@cat，2 分钟前，文字，😾，5 次查看，6 个喜欢", 20, 2).copy(merged = true)
+        )
+        assertEquals(listOf(Target("@dev", "Wait, what，again? 😹"), Target("@cat", "文字，😾")), TweetParser.parse(parts))
+    }
+
+    @Test fun manyAdjacentRepliesKeepTheirAuthorsAndLinks() {
+        val pieces = (0..39).flatMap { index ->
+            val y = index * 100
+            val group = index + 1
+            listOf(row("User $index", y, group), row("@u$index", y + 10, group),
+                row("Replying to @sample", y + 20, group),
+                row("🧑‍💻 #$index @other\nhttps://x.com/test/$index\n42 views", y + 40, group).copy(body = true),
+                row("99 reposts", y + 80, group))
+        }
+        val targets = TweetParser.parse(pieces)
+        assertEquals(40, targets.size)
+        targets.forEachIndexed { index, target ->
+            assertEquals("@u$index", target.author)
+            assertEquals("🧑‍💻 #$index @other\nhttps://x.com/test/$index\n42 views", target.text)
+            assertFalse(target.certain)
+        }
+        assertFalse(TweetParser.canInsert(targets[0], pieces, "Reply", 1, true, true))
+    }
+
+    @Test fun repeatedDisplayNamesAndTrailingMentionsDoNotChangeOwner() {
+        val pieces = listOf(
+            row("Ann", 1, 0), row("@ann", 1, 0).copy(left = 100), row("First 🐾", 20, 0),
+            row("Bob", 45, 0), row("@bob", 45, 0).copy(left = 100),
+            row("Thanks to @ann", 60, 0), row("More here", 75, 0)
+        )
+        assertEquals(listOf(Target("@ann", "First 🐾"), Target("@bob", "Thanks to @ann\nMore here")),
+            TweetParser.parse(pieces))
+    }
+
+    @Test fun mediaDescriptionsNeverAuthorizeAWriteOrChangeTheAuthor() {
+        val parts = listOf(row("@sample", 10), row("Replying to @sample\n@fake\n42 views", 20).copy(media = true),
+            row("Replying to @sample", 40))
+        val candidate = TweetParser.parse(parts).single()
+        assertEquals("@sample", candidate.author)
+        assertEquals(parts[1].value, candidate.text)
+        assertTrue(candidate.media)
+        assertFalse(candidate.certain)
+        assertFalse(TweetParser.canInsert(candidate, parts, "Reply", 1, true, true))
+        assertFalse(TweetParser.stillVisible(candidate, parts))
+    }
+
+    @Test fun threadMetadataAboveTheBodyIsNotAComposerRecipient() {
+        val parts = listOf(row("@sample", 1), row("Replying to @sample", 2), row(post.text, 3).copy(body = true))
+        assertFalse(ok(parts))
+        assertFalse(TweetParser.parse(parts).single().certain)
+    }
+
+    @Test fun mergedBodyCannotSupplyItsOwnRecipient() {
+        val parts = listOf(row("@sample\nOur quota was halved.\nReplying to @sample", 5).copy(merged = true))
+        assertFalse(ok(parts))
+        assertFalse(TweetParser.parse(parts).single().certain)
+    }
+
+    @Test fun partialQuoteAndUnattributedTextRemainVisibleForManualReview() {
+        val quote = row("Quoted body 😼", 10).copy(quoted = true, body = true)
+        val target = TweetParser.parse(listOf(quote)).single()
+        assertEquals("Quoted body 😼", target.text)
+        assertTrue(target.partial)
+        assertFalse(target.certain)
+        val fragment = TweetParser.parse(listOf(row("Only the last sentence.", 20).copy(clipped = true))).single()
+        assertTrue(fragment.partial)
+        assertFalse(fragment.certain)
+    }
 }

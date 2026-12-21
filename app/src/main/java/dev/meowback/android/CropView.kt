@@ -92,6 +92,7 @@ object ImageInput {
 class CropView(
     private val c: Context,
     private val source: Bitmap,
+    wholeFrame: Boolean = false,
     private val done: (ByteArray?) -> Unit
 ) : FrameLayout(c) {
     private val colors = Palette(c)
@@ -99,6 +100,7 @@ class CropView(
     private val pad = c.dp(10)
     private var preview: Bitmap? = null
     private var selection: Rect? = null
+    private var fullPreview = false
     private val masks = mutableListOf<Rect>()
     private var busy = false
     private var closed = false
@@ -106,11 +108,14 @@ class CropView(
     private val board = Board()
     private val cancelButton = c.btn("取消") { cancel() }
     private val secondary = c.btn("重选") {
-        if (busy) return@btn
+        if (busy || closed) return@btn
         if (masks.isNotEmpty()) masks.removeAt(masks.lastIndex)
         else if (preview != null) {
             preview?.recycle()
             preview = null
+            // A full-frame selection would intercept every drag as an attempt to move it.
+            if (fullPreview) selection = null
+            fullPreview = false
         } else selection = null
         refresh()
     }
@@ -118,21 +123,42 @@ class CropView(
         if (busy || closed) return@btn
         try {
             if (preview == null) {
-                val area = selection ?: return@btn
-                val (w, h) = ImageLimits.fit(area.width(), area.height())
-                val cropped = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(cropped)
-                canvas.drawColor(Color.WHITE)
-                // Nearest-neighbour sampling avoids interpolation with pixels outside the selection.
-                canvas.drawBitmap(source, area, Rect(0, 0, w, h), Paint(0))
-                preview = cropped
-                refresh()
+                if (preparePreview(selection ?: return@btn, false)) refresh()
             } else encode()
         } catch (_: OutOfMemoryError) {
+            busy = false
+            refresh()
             c.hint("内存不足，请缩小选区")
         } catch (_: Exception) {
+            busy = false
+            refresh()
             c.hint("处理图片失败，请缩小选区重试")
         }
+    }
+
+    /** Use the same bounded, opaque rendering for whole-frame and manual selection. */
+    private fun preparePreview(area: Rect, full: Boolean): Boolean {
+        var buffer: Bitmap? = null
+        try {
+            val (w, h) = ImageLimits.fit(area.width(), area.height())
+            val cropped = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            buffer = cropped
+            val canvas = Canvas(cropped)
+            canvas.drawColor(Color.WHITE)
+            // Nearest-neighbour sampling avoids interpolation with pixels outside the selection.
+            canvas.drawBitmap(source, area, Rect(0, 0, w, h), Paint(0))
+            preview = cropped
+            selection = area
+            fullPreview = full
+            return true
+        } catch (_: OutOfMemoryError) {
+            c.hint("内存不足，请拖动选择较小的范围")
+        } catch (_: Exception) {
+            c.hint("无法预览，请拖动选择较小的范围")
+        } finally {
+            if (buffer !== preview) buffer?.recycle()
+        }
+        return false
     }
 
     init {
@@ -153,6 +179,7 @@ class CropView(
             })
         }
         layout.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        if (wholeFrame) preparePreview(Rect(0, 0, source.width, source.height), true)
         refresh()
     }
 
@@ -160,20 +187,30 @@ class CropView(
         val editing = preview != null
         guide.text = when {
             busy -> "正在本地处理图片…"
+            fullPreview -> "整图预览 · 拖动涂黑隐私，点生成时才上传"
             editing -> "预览 · 拖动涂黑隐私信息，点生成时才上传"
             selection != null -> "可拖动边角微调，框内拖动移位"
             else -> "圈图 · 在图片上拖动，框出要回复的内容"
         }
-        board.contentDescription = if (editing) "裁剪预览，可拖动涂黑" else "原始图片，可拖动选择范围"
+        board.contentDescription = when {
+            fullPreview -> "整图预览，可拖动涂黑"
+            editing -> "裁剪预览，可拖动涂黑"
+            else -> "原始图片，可拖动选择范围"
+        }
         secondary.text = when {
             masks.isNotEmpty() -> "撤销"
+            fullPreview -> "重选"
             editing -> "返回"
             else -> "重选"
         }
         secondary.isEnabled = selection != null && !busy
         confirm.isEnabled = selection != null && !busy
         confirm.alpha = if (confirm.isEnabled) 1f else .48f
-        confirm.text = if (editing) "使用选区" else "预览"
+        confirm.text = when {
+            fullPreview -> "使用整图"
+            editing -> "使用选区"
+            else -> "预览"
+        }
         board.reset()
     }
 
@@ -201,7 +238,7 @@ class CropView(
                     refresh()
                     c.hint("编码失败或超过 3 MiB，请返回缩小选区")
                 } else {
-                    closed = true
+                    release()
                     done(bytes)
                 }
             }
@@ -210,15 +247,22 @@ class CropView(
 
     fun cancel() {
         if (closed) return
-        closed = true
+        release()
         done(null)
     }
 
-    override fun onDetachedFromWindow() {
+    private fun release() {
+        if (closed) return
         closed = true
+        masks.clear()
+        selection = null
         preview?.recycle()
         preview = null
         source.recycle()
+    }
+
+    override fun onDetachedFromWindow() {
+        release()
         super.onDetachedFromWindow()
     }
 
@@ -244,11 +288,19 @@ class CropView(
             dragging = false
             moving = null
             origin = null
+            visible.setEmpty()
             invalidate()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            // Keep committed redactions in image coordinates. Abandon any partial gesture.
+            reset()
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            if (closed) return
             val img = preview ?: source
             if (img.isRecycled || width < 1 || height < 1) return
             scale = min(width.toFloat() / img.width, height.toFloat() / img.height)

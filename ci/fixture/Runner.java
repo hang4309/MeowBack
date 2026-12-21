@@ -5,8 +5,11 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.EditText;
@@ -68,15 +71,30 @@ public final class Runner extends Instrumentation {
     }
 
     private AccessibilityNodeInfo await(String step, String pkg, Predicate<AccessibilityNodeInfo> match) {
+        return await(step, pkg, match, false);
+    }
+
+    private AccessibilityNodeInfo await(String step, String pkg, Predicate<AccessibilityNodeInfo> match,
+                                        boolean revealInPanel) {
         phase = step;
         long deadline = SystemClock.elapsedRealtime() + 12500;
+        int scrolls = 0;
         do {
             labels.clear();
+            AccessibilityNodeInfo panel = null;
             for (AccessibilityWindowInfo w : ui.getWindows()) {
                 AccessibilityNodeInfo root = w.getRoot();
                 if (root == null || !pkg.equals(value(root.getPackageName()))) continue;
                 AccessibilityNodeInfo hit = locate(root, pkg, match);
                 if (hit != null) return hit;
+                if (revealInPanel && APP.equals(pkg) && scrolls < 3) {
+                    panel = locate(root, APP, n -> n.isScrollable() &&
+                            "android.widget.ScrollView".equals(value(n.getClassName())));
+                }
+            }
+            if (panel != null && panel.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                scrolls++;
+                SystemClock.sleep(400);
             }
             SystemClock.sleep(230);
         } while (SystemClock.elapsedRealtime() < deadline);
@@ -92,7 +110,8 @@ public final class Runner extends Instrumentation {
 
     private void setOpinion(String thought) {
         AccessibilityNodeInfo input = await("opinion", APP, a -> a.isEditable() &&
-                (value(a.getHintText()) + value(a.getText())).contains("用中文写下观点"));
+                (value(a.getHintText()) + value(a.getText())).contains("用中文写下观点"),
+                MainActivity.readingMarker(mode) != null);
         Bundle text = new Bundle();
         text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, thought);
         if (!input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text))
@@ -133,23 +152,104 @@ public final class Runner extends Instrumentation {
         await("pending revoked on app change", APP, a -> value(a.getContentDescription()).contains("点开回复"));
     }
 
+    private void readAndGenerate(MainActivity screen, String marker) {
+        await("host exposes source post", HOST, a ->
+                (value(a.getText()) + value(a.getContentDescription())).contains(marker));
+        SystemClock.sleep(700);
+        click("点开回复");
+        if (mode.equals("series")) {
+            click("连读同作者");
+        } else {
+            AccessibilityNodeInfo candidate = await("source in editor", APP, a ->
+                    value(a.getText()).contains(marker) && (!mode.equals("crowded") || a.isClickable()));
+            // A single certain post is already selected. Never tap the editable preview.
+            if (mode.equals("crowded") || "android.widget.Button".equals(value(candidate.getClassName()))) {
+                if (!candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    throw new AssertionError("Could not select the source post");
+                SystemClock.sleep(500);
+            }
+        }
+        setOpinion("验证原帖 " + mode);
+        click("生成 3 条");
+        // The offline model verifies the exact selected material before returning a response.
+        await("source verified by offline model", APP, a -> RESPONSE.equals(value(a.getText())));
+        assertDraft(screen, "");
+    }
+
+    private AccessibilityNodeInfo postSummary() {
+        return await("chosen post", APP, a -> value(a.getText()).contains(POST)
+                && value(a.getText()).contains("@sample"));
+    }
+
+    private void dragSummary(int distanceDp) {
+        Rect source = new Rect();
+        postSummary().getBoundsInScreen(source);
+        if (source.isEmpty()) throw new AssertionError("Missing post bounds");
+        float density = getTargetContext().getResources().getDisplayMetrics().density;
+        // For the tiny drag, use the card padding so even a tap cannot toggle editing.
+        float x = distanceDp <= 10 ? source.left - 4 * density : source.exactCenterX();
+        float y = source.exactCenterY();
+        phase = "touchscreen drag " + distanceDp + "dp";
+        long down = SystemClock.uptimeMillis();
+        for (int i = 0; i <= 10; i++) {
+            long delay = down + 20L * i - SystemClock.uptimeMillis();
+            if (delay > 0) SystemClock.sleep(delay);
+            int action = i == 0 ? MotionEvent.ACTION_DOWN :
+                    i == 10 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            MotionEvent e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    x, y + density * distanceDp * i / 10f, 0);
+            try {
+                e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                if (!ui.injectInputEvent(e, true)) throw new AssertionError("Touch refused");
+            } finally {
+                e.recycle();
+            }
+        }
+        SystemClock.sleep(650);
+    }
+
+    private void verifySwipe(MainActivity screen) {
+        String opinion = "Keep this thought";
+        setOpinion(opinion);
+        await("entered opinion", APP, a -> a.isEditable() && opinion.equals(value(a.getText())));
+        SystemClock.sleep(650); // Let the keyboard finish resizing the overlay.
+        scroll(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+        dragSummary(10);
+        postSummary(); // A small movement must leave the panel open.
+        dragSummary(120);
+        await("cat restored by swipe", APP, a -> value(a.getContentDescription()).contains("点开回复"));
+        assertDraft(screen, "");
+        click("点开回复");
+        postSummary();
+        await("opinion preserved", APP, a -> a.isEditable() && opinion.equals(value(a.getText())), true);
+        assertDraft(screen, "");
+    }
+
     private void exercise() {
         click("开启悬浮球");
         phase = "start test host";
         boolean revoked = mode.equals("cancel") || mode.equals("switch");
         boolean pending = mode.equals("pending") || revoked;
         boolean writes = mode.equals("empty") || mode.equals("pending") || mode.equals("blank") || mode.equals("multiline");
+        String marker = MainActivity.readingMarker(mode);
         Intent host = new Intent(getTargetContext(), MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                .putExtra("mode", pending ? "pending" : mode.equals("occupied") ? "occupied" : "empty");
+                .putExtra("mode", marker != null ? mode : pending ? "pending" : mode.equals("occupied") ? "occupied" : "empty");
         MainActivity screen = (MainActivity) startActivitySync(host);
+        if (marker != null) {
+            readAndGenerate(screen, marker);
+            return;
+        }
         if (pending) await("host post", HOST, a -> POST.equals(value(a.getText())));
         else await("host reply field", HOST, a -> a.isFocused() &&
                 (HOST + ":id/reply_text").equals(a.getViewIdResourceName()));
         SystemClock.sleep(700);
         click("点开回复");
-        await("chosen post", APP, a -> value(a.getText()).contains(POST)
-                && value(a.getText()).contains("@sample"));
+        postSummary();
+        if (mode.equals("swipe")) {
+            verifySwipe(screen);
+            return;
+        }
         if (mode.equals("blank")) {
             click("生成 3 条");
             await("empty submission refused", APP, a -> value(a.getText()).contains("先输入你的观点"));
