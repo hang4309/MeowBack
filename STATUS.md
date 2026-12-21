@@ -27,9 +27,23 @@ The signed preview uses a local preview certificate. Its private key is excluded
 | M3 | X-only reader, target picker, conservative fill, text sharing / X 识屏、选帖、谨慎回填、文字分享 | Real X node layout and draft verification / 真实 X 节点和回填验证 |
 | M4 | Single-frame capture, image sharing, cropping, masking, attachment preview, lock cleanup / 单帧截图、分享、裁剪、遮挡、预览、熄屏清理 | Real screenshot grants and vendor background behavior / 真实截图授权与厂商后台管理 |
 
-No phone was attached. The Android 11 software emulator connected to ADB but did not finish booting within the available memory budget. It was stopped before installation. No real X account, production API credential or paid model request was used. Direct insertion is **unverified**. Ordinary copy and paste remains available.
+## Signed preview on emulators · 签名预览包安装实测
 
-没有接入物理设备。Android 11 软件模拟器已连接 ADB，但受内存限制，未完成启动及安装。未登录真实 X 或 ChatGPT，未使用真实密钥，未运行付费生成。真实 X 回填**尚未验证**，请先用复制粘贴。
+[GitHub Actions · API 30, 34, 36](https://github.com/hang4309/MeowBack/actions/runs/50697833103) · [Signed APK and checksum / 安装包与校验文件](https://github.com/hang4309/MeowBack/releases/tag/v1.0.0-preview.1)
+
+The workspace emulator ran out of memory during startup. Three clean GitHub-hosted x86_64 emulators subsequently downloaded the actual preview APK above, verified its SHA-256 and signature, installed it with ADB and launched it. All three passed the checks in [ci/preview.py](ci/preview.py).
+
+本地模拟器启动时内存不足。随后使用 GitHub 托管的三台全新 x86_64 模拟器，从发布页下载同一份签名 APK，核对 SHA-256 和签名，安装后逐项检查。测试使用系统默认输入法，未测试中文听写。
+
+| Android | Install and launch / 安装启动 | Offline sample / 样例 | Shared text / 分享文字 | Overlay service and window / 悬浮服务及窗口 |
+| --- | --- | --- | --- | --- |
+| 11 · API 30 | Pass | Pass | Pass | Pass |
+| 14 · API 34 | Pass | Pass | Pass | Pass |
+| 16 · API 36 | Pass | Pass | Pass | Pass |
+
+The test checked that the ChatGPT button was visible, opened the fixed sample, verified an English draft and imported synthetic text through Android sharing. It granted the overlay and applicable notification permissions on the emulator, tapped the start button and checked the foreground service and overlay window. It did not sign in, call a paid model, use X or test an actual phone.
+
+测试确认登录按钮可见、样例能打开并显示英文草稿、分享文字进入编辑器。模拟器预先授予悬浮窗和适用的通知权限，再点击开启按钮并查询系统服务与窗口。没有使用真实账号或付费模型。实体手机、厂商权限引导、X 识屏、截图与回填仍待验证。首次使用请先核对草稿。
 
 ## Reproduction checklist · 设备复测清单
 

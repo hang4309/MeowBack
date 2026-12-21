@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [Test record / 验收记录](STATUS.md) · [MITNC-1.0](LICENSE)
 
+**[Download the signed Android preview](https://github.com/hang4309/MeowBack/releases/download/v1.0.0-preview.1/MeowBack-1.0.0.apk)** · Android 11+ · [Release notes and SHA-256](https://github.com/hang4309/MeowBack/releases/tag/v1.0.0-preview.1)
+
 Write in Chinese without leaving the post you're replying to. MeowBack is a native Android floating editor for X. It turns your own words into three English drafts with Chinese back-translations. Pick a draft, edit it, then post it yourself.
 
 > **Post**  “We cut the quota in half to give you more flexibility.”<br>

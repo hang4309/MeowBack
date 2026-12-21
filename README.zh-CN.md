@@ -2,6 +2,8 @@
 
 [English](README.md) · [验收记录](STATUS.md) · [MITNC-1.0 许可](LICENSE)
 
+**[下载已签名的安卓预览版](https://github.com/hang4309/MeowBack/releases/download/v1.0.0-preview.1/MeowBack-1.0.0.apk)** · Android 11 及以上 · [版本说明与 SHA-256](https://github.com/hang4309/MeowBack/releases/tag/v1.0.0-preview.1)
+
 在 X 看到一条英文帖子，点一下屏幕边上的猫，把自己的观点用中文讲清楚。喵击会给出贴近原意、地道改写和短句三个英文版本，每条都带中文回译。选好以后可以自己改，最后由你在 X 发送。
 
 > **原帖**　We cut the quota in half to give you more flexibility.<br>
