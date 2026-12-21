@@ -13,11 +13,24 @@ def shell(*args):
 
 
 def run(mode):
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("wm", "dismiss-keyguard")
     shell("settings", "put", "secure", "enabled_accessibility_services", "null")
     shell("am", "force-stop", APP)
     shell("appops", "set", APP, "SYSTEM_ALERT_WINDOW", "allow")
     shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
-    shell("am", "start", "-W", "-n", APP + "/dev.meowback.android.SettingsActivity")
+    component = APP + "/dev.meowback.android.SettingsActivity"
+    launch = shell("am", "start", "-W", "-n", component)
+    if "Status: ok" not in launch:
+        raise AssertionError("Could not start settings")
+    for _ in range(12):
+        focus = [line for line in shell("dumpsys", "window", "windows").splitlines()
+                 if "mCurrentFocus=" in line]
+        if not focus or any(component in line for line in focus):
+            break
+        time.sleep(0.4)
+    else:
+        raise AssertionError("Settings did not get focus: " + str(focus))
     shell("settings", "put", "secure", "enabled_accessibility_services", BRIDGE)
     shell("settings", "put", "secure", "accessibility_enabled", "1")
     time.sleep(2)

@@ -24,6 +24,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+      - name: Use the Google-hosted Maven Central mirror first on CI
+        run: |
+          sed -i 's|^        mavenCentral()$|        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\n        mavenCentral()|' settings.gradle.kts
       - name: Install Android build tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"'
       - name: Build the test APKs while starting a fresh emulator
@@ -54,11 +58,15 @@ jobs:
             (( SECONDS < deadline )) || exit 124
             sleep 3
           done
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 1800000
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb shell wm size 1080x2400
           adb shell wm density 320
           wait "$build_pid"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install "$RUNNER_TEMP/fixture.apk"
           python3 ci/link_test.py || {
