@@ -77,6 +77,7 @@ class OverlayService : Service(), Host {
         runCatching { appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,packageName,watcher) }
         ScreenBridge.onLeave = {
             editor?.revokePending()
+            editor?.cancelCollection()
             if (editor != null && running && !paused && !locked) collapse()
         }
     }
@@ -174,7 +175,7 @@ class OverlayService : Service(), Host {
         super.onConfigurationChanged(newConfig)
         if (!running) return
         if (layer is ImageButton) showBall()
-        else if (layer is Sheet) sheet()
+        else if (layer is SwipeSheet) sheet()
         else if (layer != null) collapse()
     }
     private fun showBall() {
@@ -188,9 +189,18 @@ class OverlayService : Service(), Host {
         p.x = if (prefs.getBoolean("right",true)) mx else 0
         p.y = (prefs.getFloat("y",0.47f)*my).roundToInt().coerceIn(0,my)
         val staged = editor?.awaitingTap() == true
+        val collecting = editor?.collecting == true
         val ball = ImageButton(ctx).apply {
-            setImageDrawable(if (staged) ctx.getDrawable(R.drawable.fill_badge) else ctx.cat())
-            contentDescription = if (staged) "确认填入 X 草稿，长按可撤销" else "喵击，点开回复，长按管理"
+            setImageDrawable(when {
+                staged -> ctx.getDrawable(R.drawable.fill_badge)
+                collecting -> ctx.getDrawable(R.drawable.collect_badge)
+                else -> ctx.cat()
+            })
+            contentDescription = when {
+                staged -> "确认填入 X 草稿，长按可撤销"
+                collecting -> "接着读当前屏，长按取消"
+                else -> "喵击，点开回复，长按管理"
+            }
             background = null
             setPadding(ctx.dp(5),ctx.dp(5),ctx.dp(5),ctx.dp(5))
             setOnClickListener { open() }
@@ -234,6 +244,12 @@ class OverlayService : Service(), Host {
         runCatching { d.show() }.onFailure { hint("请检查悬浮权限"); stopSelf() }
     }
     private fun menu() {
+        if (editor?.collecting == true) {
+            editor?.cancelCollection()
+            showBall()
+            hint("已取消接着读，已选内容仍在")
+            return
+        }
         if (editor?.awaitingTap() == true) {
             editor?.revokePending()
             showBall()
@@ -261,49 +277,38 @@ class OverlayService : Service(), Host {
             return
         }
         if (panel.shouldInspect()) {
-            // Read the X window before attaching our focusable editor.
-            val bridge = ScreenBridge.current
-            val result = bridge?.inspect() ?: ReadResult()
-            panel.onRead(result, false)
-        } else panel.opened(emptyList())
-        sheet()
+            inspectAndShow(panel, false)
+        } else {
+            panel.opened(emptyList())
+            sheet()
+        }
     }
     override fun readPost() {
         if (!ready()) return
         val panel = editor ?: return
         panel.revokePending()
-        removeLayer()
-        val ticket = ++epoch
-        main.postDelayed({
-            if (ticket != epoch || !ready() || editor !== panel) return@postDelayed
-            val result = ScreenBridge.current?.inspect() ?: ReadResult(message = "请先开启 X 联动")
-            panel.onRead(result, true)
-            sheet()
-        }, 200)
+        inspectAndShow(panel, true)
     }
 
-    private inner class Sheet(val close:()->Unit) : FrameLayout(ctx) {
-        private var y0=0f
-        private var drag=false
-        override fun dispatchKeyEvent(e:KeyEvent):Boolean {
-            if (e.keyCode==KeyEvent.KEYCODE_BACK) { if (e.action==KeyEvent.ACTION_UP) close(); return true }
-            return super.dispatchKeyEvent(e)
+    // Before taking focus, allow one empty read to settle. Never merge two snapshots.
+    private fun inspectAndShow(panel: Panel, force: Boolean) {
+        val bridge = ScreenBridge.current
+        val ticket = ++epoch
+        removeLayer()
+        fun inspect(retry: Boolean) {
+            if (ticket != epoch || !ready() || editor !== panel) return
+            if (bridge !== ScreenBridge.current) { collapse(); return }
+            val result = bridge?.inspect() ?: ReadResult(message = "请先开启 X 联动")
+            if (retry && result.retryIfEmpty && result.targets.isEmpty()) {
+                main.postDelayed({ inspect(false) }, 200)
+                return
+            }
+            panel.onRead(result, force)
+            sheet()
         }
-        override fun dispatchTouchEvent(e:MotionEvent):Boolean {
-            touch()
-            if (e.actionMasked==MotionEvent.ACTION_OUTSIDE) { close(); return true }
-            return super.dispatchTouchEvent(e)
-        }
-        override fun onInterceptTouchEvent(e:MotionEvent):Boolean {
-            if(e.actionMasked==MotionEvent.ACTION_DOWN) { drag=e.y<ctx.dp(48); y0=e.rawY }
-            if (drag && e.actionMasked==MotionEvent.ACTION_MOVE && abs(e.rawY-y0)>ctx.dp(28)) return true
-            return false
-        }
-        override fun onTouchEvent(e:MotionEvent):Boolean {
-            if (drag && e.actionMasked==MotionEvent.ACTION_UP) { this@OverlayService.top=e.rawY<y0; post { if (layer===this) sheet() } }
-            return true
-        }
+        if (force) main.postDelayed({ inspect(true) }, 200) else inspect(true)
     }
+
     private fun sheet() {
         val panel = editor ?: return
         removeLayer()
@@ -312,7 +317,7 @@ class OverlayService : Service(), Host {
         val desired = min(height, max(ctx.dp(340), (height*(if (expanded) .85 else .65)).roundToInt()))
         val p=params(min(ctx.dp(580),width),desired,true)
         p.y=if (top) 0 else height-desired
-        val frame = Sheet { collapse() }
+        val frame = SwipeSheet(ctx, ::touch, ::collapse, ::reposition)
         frame.addView(panel)
         frame.setOnApplyWindowInsetsListener { v,ins ->
             val ime = wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom
@@ -327,6 +332,7 @@ class OverlayService : Service(), Host {
         }
         mount(frame,p) { collapse() }
     }
+    override fun reposition() { top = !top; sheet() }
     override fun expand() { expanded = !expanded; sheet() }
     override fun collapse() { epoch++; removeLayer(); showBall() }
     override fun settings() {
@@ -341,39 +347,62 @@ class OverlayService : Service(), Host {
                 .setAction(SettingsActivity.OPEN_LINK).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
         }.onFailure { hint("请在喵击联动里开启「X 读帖与填入」") }
     }
-    override fun capture() {
-        val service=ScreenBridge.current ?: run { hint("请先开启 X 识屏，或分享系统截图"); return }
-        show(AlertDialog.Builder(ctx).setTitle("截取当前 X 画面？")
-            .setMessage("只截一次。请圈出要使用的区域并遮挡隐私。只有点生成后才会上传确认过的选区。")
-            .setNegativeButton("取消",null).setPositiveButton("开始圈图") { _,_ ->
-                removeLayer()
-                val ticket=++epoch
-                main.postDelayed({
-                    if (ticket!=epoch || !ready()) return@postDelayed
-                    service.capture { image,error ->
-                        if (ticket!=epoch || !ready()) image?.recycle()
-                        else if (image==null) { hint(error); sheet() }
-                        else {
-                            val root = object:FrameLayout(ctx) {
-                                override fun dispatchKeyEvent(e:KeyEvent):Boolean {
-                                    if (e.keyCode==KeyEvent.KEYCODE_BACK) {
-                                        if (e.action==KeyEvent.ACTION_UP) sheet()
-                                        return true
-                                    }
-                                    return super.dispatchKeyEvent(e)
+    override fun capture() = captureFrame(false)
+    override fun previewScreen() = captureFrame(true)
+
+    private fun captureFrame(wholeFrame: Boolean) {
+        val service = ScreenBridge.current ?: run { hint("请先开启 X 联动"); return }
+        val panel = editor ?: return
+        fun preview() {
+            if (!ready() || editor !== panel || ScreenBridge.current !== service) return
+            panel.revokePending()
+            removeLayer()
+            val ticket = ++epoch
+            main.postDelayed({
+                if (ticket != epoch || !ready() || editor !== panel) return@postDelayed
+                service.capture { image, error ->
+                    if (ticket != epoch || !ready() || editor !== panel || ScreenBridge.current !== service) {
+                        image?.recycle()
+                    } else if (image == null) {
+                        panel.reportFill(error)
+                        sheet()
+                    } else {
+                        val root = object : FrameLayout(ctx) {
+                            override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+                                if (e.keyCode == KeyEvent.KEYCODE_BACK) {
+                                    if (e.action == KeyEvent.ACTION_UP) sheet()
+                                    return true
                                 }
-                                override fun dispatchTouchEvent(e:MotionEvent):Boolean { touch(); return super.dispatchTouchEvent(e) }
+                                return super.dispatchKeyEvent(e)
                             }
-                            root.addView(CropView(ctx,image) { bytes ->
-                                if (ticket==epoch) {
-                                    if (bytes!=null) editor?.setImage(bytes)
-                                    sheet()
-                                }
-                            })
-                            mount(root,params(-1,-1,true)) { sheet() }
+                            override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+                                touch()
+                                return super.dispatchTouchEvent(e)
+                            }
                         }
+                        root.addView(CropView(ctx, image, wholeFrame = wholeFrame) { bytes ->
+                            if (ticket == epoch && editor === panel) {
+                                if (bytes != null) panel.setImage(bytes)
+                                sheet()
+                            }
+                        })
+                        mount(root, params(-1,-1,true)) { sheet() }
                     }
-                },320)
+                }
+            }, 340)
+        }
+        if (wholeFrame && prefs.getBoolean("visualPreviewExplained", false)) {
+            preview()
+            return
+        }
+        show(AlertDialog.Builder(ctx)
+            .setTitle(if (wholeFrame) "预览当前 X 画面？" else "圈选 X 画面？")
+            .setMessage(if (wholeFrame) "每点一次「看图」只读取一帧，先在本机预览。你可以涂黑隐私或重新圈选。只有确认加入后，再点生成，才发给所选视觉模型。下次点看图直接预览。"
+                else "只截一次。圈选后可遮挡隐私。点生成才会发送已确认的图片。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton(if (wholeFrame) "本机预览" else "开始圈图") { _, _ ->
+                if (wholeFrame) prefs.edit().putBoolean("visualPreviewExplained", true).apply()
+                preview()
             }.create())
     }
     override fun copy(text:String,collapse:Boolean) {

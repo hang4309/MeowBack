@@ -13,14 +13,39 @@ def shell(*args):
 
 
 def run(mode):
-    shell("settings", "put", "secure", "enabled_accessibility_services", "null")
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("wm", "dismiss-keyguard")
+    shell("settings", "delete", "secure", "enabled_accessibility_services")
+    for _ in range(20):
+        if BRIDGE not in shell("dumpsys", "activity", "services", APP):
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("Previous fixture accessibility binding still active")
     shell("am", "force-stop", APP)
     shell("appops", "set", APP, "SYSTEM_ALERT_WINDOW", "allow")
     shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
-    shell("am", "start", "-W", "-n", APP + "/dev.meowback.android.SettingsActivity")
+    component = APP + "/dev.meowback.android.SettingsActivity"
+    launch = shell("am", "start", "-W", "-n", component)
+    if "Status: ok" not in launch:
+        raise AssertionError("Could not start settings")
+    for _ in range(12):
+        focus = [line for line in shell("dumpsys", "window", "windows").splitlines()
+                 if "mCurrentFocus=" in line]
+        if not focus or any(component in line for line in focus):
+            break
+        time.sleep(0.4)
+    else:
+        raise AssertionError("Settings did not get focus: " + str(focus))
     shell("settings", "put", "secure", "enabled_accessibility_services", BRIDGE)
     shell("settings", "put", "secure", "accessibility_enabled", "1")
-    time.sleep(2)
+    # Only set up the disposable emulator. Never retry a scenario or a write.
+    for _ in range(30):
+        if BRIDGE in shell("dumpsys", "activity", "services", APP):
+            break
+        time.sleep(0.35)
+    else:
+        raise AssertionError("Emulator did not bind the accessibility service")
     print("Testing", mode, flush=True)
     result = shell("am", "instrument", "-w", "-e", "mode", mode, HOST + "/.Runner")
     print(result, flush=True)
@@ -34,11 +59,12 @@ if __name__ == "__main__":
             shell("getprop", key) == "1" for key in ("ro.kernel.qemu", "ro.boot.qemu")):
         raise SystemExit("Use a clean GitHub Actions emulator for this test.")
     groups = {
+        "reading": ("rich", "crowded", "lengthy", "series", "swipe"),
         "drafts": ("empty", "occupied", "pending", "blank", "late", "cancel", "multiline", "newpost", "empty"),
         "protection": ("wrong", "search", "newpost", "stale", "switch", "multiple", "password", "newpost", "empty"),
     }
     group = os.environ.get("TEST_GROUP")
-    modes = groups[group] if group else groups["drafts"] + groups["protection"]
+    modes = groups[group] if group else tuple(mode for cases in groups.values() for mode in cases)
     failed = []
     try:
         for mode in modes:

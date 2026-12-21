@@ -1,5 +1,89 @@
 # Verification · 验收记录
 
+## 1.1.3 · 喵击联动 · 2026-12-21
+
+[MeowBack-1.1.3-APK.zip](https://github.com/hang4309/MeowBack/raw/refs/heads/downloads/MeowBack-1.1.3-APK.zip) · [Android build](https://github.com/hang4309/MeowBack/actions/runs/50722686933) · [Android 16 cross-app checks](https://github.com/hang4309/MeowBack/actions/runs/50722686891) · [Signed app checks](https://github.com/hang4309/MeowBack/actions/runs/50722220046)
+
+**Scope** — The signed APK was tested on emulators. The cross-app tests use a separate synthetic host and an offline test client. No X account, live OAuth grant, model inference, payment, public posting, physical device or vendor-specific keyboard was used.
+
+**验证范围**　签名安装包在安卓模拟器上运行。跨应用测试使用独立的模拟帖子应用和离线测试版喵击。没有登录真实 X 或 ChatGPT，没有调用付费模型、发帖或测试实体手机和厂商输入法。实际能否读帖、回填，取决于 X 版本提供的界面信息。
+
+### Install and permissions · 安装与权限
+
+The [1.1.0 test](https://github.com/hang4309/MeowBack/actions/runs/50718850052) reproduced a stale permission label on all three Android versions. After revocation the service stopped while Settings still showed it as running. In 1.1.1 the service reports changes to the visible settings screen immediately. The [signed build test](https://github.com/hang4309/MeowBack/blob/downloads/ci/verify_linked.py) checks the already-open page and a cold start after revocation.
+
+1.1.0 在三个安卓版本都复现了同一个问题。撤销悬浮窗权限后，服务已经停止，设置页仍显示已启动。1.1.1 让设置页随服务变化刷新。回归测试同时检查撤权时停留的页面和重新启动后的页面。
+
+| Android | Install / 安装 | Cancel login and access prompts / 取消登录和授权提示 | Sample, share, link warning, selection / 样例、分享、链接提示、选区导入 | Overlay start and revoke / 悬浮窗启停与撤权 |
+| --- | --- | --- | --- | --- |
+| 11 · API 30 | Clean / 全新 | PASS | PASS | PASS |
+| 14 · API 34 | Clean / 全新 | PASS | PASS | PASS |
+| 16 · API 36 | Upgrade / 从 1.1.0 升级 | PASS | PASS | PASS |
+
+- Package / 包名 `dev.meowback.android.linked` · versionCode `5` · minSdk 30 · targetSdk 36
+- ZIP SHA-256 `1304c2b088ea8b2822a83879bb0880aadd65e965b4906622a8c012ffa2fe9649`
+- APK SHA-256 `58b6b9c1a519ff64581ea778dbc0829a236f285e51abcc32a1e0c2f9057766e4`
+
+[1.1.1 permission retest / 1.1.1 撤权复测](https://github.com/hang4309/MeowBack/actions/runs/50719677852)
+
+### Reply simulations · 跨应用模拟
+
+**18/18 passed on two API 36 emulators.** The 14 scenarios below include three runs each for an empty composer and a different post by the same author. All three valid drafts matched exactly. All three switched posts left the host field empty. The [first 1.1.3 attempt](https://github.com/hang4309/MeowBack/actions/runs/50721887753) hit a dependency rate limit and an unavailable emulator screen. The rerun adjusted CI dependency caching and device readiness only. The application code was unchanged.
+
+**两台 Android 16 模拟器共 18 次，全部通过。** 下表共 14 种场景。正确空框和同一作者换帖各测 3 次，前者逐字匹配，后者全部保持空白。[首轮 1.1.3 测试](https://github.com/hang4309/MeowBack/actions/runs/50721887753)遇到依赖下载限流和模拟器页面不可用。复测只改了测试环境的依赖获取和设备唤醒、前台检查，应用代码未改动。
+
+[Fixture](ci/fixture/Runner.java) · [Driver](ci/link_test.py) · [Test build substitutions](ci/prepare-fixture.sh)
+
+The workflow temporarily targets a separate fixture instead of X, removes Internet permission and returns three deterministic drafts after checking the input. Android supplies the actual window, accessibility nodes and text insertion. The test reads the host editor itself after each action. There is no send button. The signed APK contains no fixture mode.
+
+测试在独立的构建目录中，把目标应用换成测试宿主，去掉联网权限，校验输入后返回固定的三个版本。悬浮窗、无障碍节点和文字写入由 Android 系统实际执行。每次都核对宿主输入框的最终值。宿主没有发送按钮，签名安装包不含测试模式。
+
+A [previous run](https://github.com/hang4309/MeowBack/actions/runs/50719395443) reported a generic permission prompt during a same-author post change. That run stopped before verifying the editor. In 1.1.2 the app distinguishes a temporarily unavailable window from a disconnected service. It allows one extra inspection after 320 ms only before a write attempt. The test now checks the editor before checking the message and runs that scenario three times across two emulators.
+
+上一次换到同一作者的另一条帖时，曾出现笼统的权限提示。那次测试在检查输入框之前就停止了。1.1.2 将窗口暂时不可用和服务未连接分开处理，只有在尚未尝试写入时才允许等 320 毫秒再检查一次。测试先核对原框内容再核对提示，同一作者换帖在两台模拟器上合计测了三次。
+
+The [first 1.1.2 run](https://github.com/hang4309/MeowBack/actions/runs/50720169084) missed the first fill. A [second run](https://github.com/hang4309/MeowBack/actions/runs/50721057841) observed the field for 12 seconds and found it empty, with the client reporting that the window could not yet be identified. Subsequent fills on the same emulator worked. In 1.1.3 there is a three-second deadline for locating the matching window and input. Only an unready window or focus handoff permits further inspection. The client rechecks the original post and editor, and never repeats a write. The driver taps Fill once, verifies the exact text and checks it again 1.7 seconds later.
+
+[首次 1.1.2 测试](https://github.com/hang4309/MeowBack/actions/runs/50720169084)出现空框未填入。[再测](https://github.com/hang4309/MeowBack/actions/runs/50721057841)时跟踪输入框 12 秒，发现首次操作时窗口尚未识别，后续操作正常。1.1.3 给窗口切换留出最多 3 秒，只有窗口未就绪或焦点切换时才会再次检查，每次重新核对原帖和输入框。尝试写入后不会重写。测试只点一次填入，逐字核对后再等 1.7 秒复查。
+
+| Case | Action / 操作 | Expected result / 预期结果 |
+| --- | --- | --- |
+| empty | Blank matching reply / 正确空框 | Exact chosen reply / 写入所选英文 |
+| blank | Tap Generate with no opinion, then correct / 空观点提交后补写 | Prompt, then succeed / 先提示，补写后成功 |
+| multiline | Edit English into two lines / 修改英文并换行 | Both lines retained / 保留两行 |
+| pending | Choose before opening composer / 先选英文再开回复框 | Empty until explicit second tap / 点绿色箭头后才填入 |
+| cancel | Long-press the arrow / 长按撤销 | Host stays blank, draft retained / 原框空白，保留英文 |
+| switch | Leave for system settings and return / 切应用再返回 | Pending action revoked / 待填失效 |
+| occupied | Existing draft / 已有草稿 | Original text preserved / 原文保留 |
+| late | Type while reviewing answers / 生成后在原框打字 | Later typing preserved / 不覆盖后来输入的内容 |
+| wrong | Change recipient / 换回复对象 | No write / 不写入 |
+| newpost | Another post by same author / 同一作者换帖 | No write / 不写入 |
+| stale | Edit the opinion after generation / 改观点再点旧结果 | No write / 不写入 |
+| search | Switch to search / 切到搜索框 | No write / 不写入 |
+| multiple | Add another editor / 两个可写框 | Neither modified / 两个框都保持原样 |
+| password | Turn editor into password field / 换成密码框 | No write / 不写入 |
+
+### Local checks · 本地检查
+
+**67/67 passed** with zero skipped. Gradle completed unit tests, lint and release assembly. Android Lint reported 0 errors and 21 warnings including localization, touch accessibility and tooling. The APK passed apksigner, zipalign and archive integrity checks. The ZIP contains a single signed APK.
+
+**本地 67 项全部通过**，没有跳过项目。完成单元测试、静态检查与发布包构建。Android Lint 报告 0 个错误、21 条警告，涉及本地化、触控无障碍、开发工具等。APK 签名、对齐与压缩包完整性检查通过。ZIP 内只有一份签名 APK。
+
+ApiTest 7 · ChatAuthTest 5 · EditorStateTest 4 · ImageLimitsTest 3 · InterruptionTest 6 · LinkedPanelTest 4 · ProcessTextTest 5 · ProfileTest 4 · RecoveryTest 6 · TweetParserTest 10 · UiSmokeTest 4 · UserMistakesTest 9
+
+One automated check runs 2,304 combinations of heading language, recipient, post body, editor label, field count, emptiness and traversal completeness. Only the three fully matching English, Simplified Chinese and Traditional Chinese cases are accepted. These checks exercise the parser and authorization decision in memory.
+
+其中一项测试在内存中组合了 2,304 种情况，变化因素为语言、收件人、帖子内容、输入框标签、输入框数量、是否留空和界面是否读取完整。只放行英文、简体中文、繁体中文各一个完全匹配的组合。
+
+Additional checks cover rapid duplicate actions, cancellation during a stalled HTTP request, a dropped connection, invalid credentials, 429s, truncated streams, clearing with confirmation, expiry at 60 seconds, switching model before the write, rotation, screen-off and 10-minute idle cleanup. Network tests use synthetic data and a local mock server.
+
+还覆盖连点、慢请求中取消、断线、密钥格式错误、限流、流式内容截断、误点清空后保留、待填 60 秒超时、写入前切换模型、旋转、熄屏和空闲十分钟清理。网络测试使用合成数据与本地模拟服务。
+
+---
+
+## Archive · 历史版本
+
+
 **1.0.0 preview · 2026-12-21**
 Kotlin 2.1.21 · JDK 21 · Gradle 8.13 · AGP 8.11.1 · minSdk 30 · targetSdk 36.
 

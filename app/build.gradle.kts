@@ -9,8 +9,8 @@ android {
         applicationId = "dev.meowback.android.linked"
         minSdk = 30
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 6
+        versionName = "1.2.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -36,7 +36,14 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private var localDemo = false
     private var standalone = false
     private var source = "手动"
-    private var image: ByteArray? = null
+    private val pictures = mutableListOf<ByteArray>()
+    private val image: ByteArray? get() = pictures.firstOrNull()
+    private val thread = mutableListOf<Target>()
+    private var lastRead = emptyList<Target>()
+    internal var collecting = false
+        private set
+    private var explicitChoice = false
+    private var browsingExtras = false
     private var lock: Target? = null
     private var api: Api? = null
     private var stale = false
@@ -111,6 +118,20 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private val parents = listOf(field("上文 1（可选）", 3), field("上文 2（可选）", 3))
     private val extra = column()
     private val photo = column()
+    private val picked = column()
+    private val look = action("看图") { viewImage(true) }
+    private val crop = action("圈图") { viewImage(false) }
+    private val addMore = action("加上文") { showExtras(lastRead) }
+    private val nextScreen = action("接着读") {
+        if (state.busy) message("请先等待生成完成，或取消本次请求")
+        else {
+            revokePending()
+            collecting = true
+            explicitChoice = true
+            host.collapse()
+            c.hint("滑到下一段，再点蓝色加号。长按取消。")
+        }
+    }
     private val intent = field("用中文写下观点，或用输入法听写", 5)
     private val tones = row()
     private val options = card()
@@ -130,6 +151,19 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         clipToOutline = true
         val root = column()
         addView(root, LayoutParams(match, match))
+        if (!share) {
+            val handle = View(c).apply {
+                background = c.box(palette.muted, 3)
+                alpha = .55f
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val grip = FrameLayout(c).apply {
+                contentDescription = "切换浮窗上下位置，下滑收起"
+                addView(handle, FrameLayout.LayoutParams(38.d(), 4.d(), Gravity.CENTER))
+                setOnClickListener { host.reposition() }
+            }
+            root.addView(grip, LinearLayout.LayoutParams(match, 18.d()))
+        }
         val top = row().apply { pad(12, 5) }
         top.cell(ImageView(c).apply {
             setImageDrawable(c.cat()); adjustViewBounds = true; maxWidth = 28.d(); maxHeight = 28.d()
@@ -154,21 +188,24 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         preview.ellipsize = TextUtils.TruncateAt.END
         preview.setOnClickListener { contextInputs.show(contextInputs.visibility != VISIBLE) }
         contextCard.put(preview)
-        contextCard.put(candidates)
-        contextCard.put(photo)
         val sourceTools = row()
-        if (!share) sourceTools.cell(read)
+        if (!share) {
+            sourceTools.cell(read)
+            sourceTools.cell(addMore)
+            sourceTools.cell(look)
+            sourceTools.cell(nextScreen)
+        }
         sourceTools.cell(action("编辑") {
             if (standalone) choose(null, "手动")
             contextInputs.show(contextInputs.visibility != VISIBLE)
         })
         sourceTools.cell(manual)
         sourceTools.cell(action("粘贴原帖") { paste() })
-        if (!share) sourceTools.cell(action("圈图") {
-            if (ScreenBridge.current == null) message("请在设置中启用识屏，或从相册分享截图")
-            else { abort(); host.capture() }
-        })
+        if (!share) sourceTools.cell(crop)
         contextCard.put(strip(sourceTools), 6)
+        contextCard.put(candidates)
+        contextCard.put(picked)
+        contextCard.put(photo)
         contextCard.put(contextInputs)
         contextInputs.put(author, 8)
         contextInputs.put(original, 6)
@@ -179,9 +216,11 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         extra.show(false); contextInputs.show(false)
         (listOf(author, original, quotation) + parents).forEach { f ->
             f.watch {
-                lock = null
+                if (f !in parents) {
+                    lock = null
+                    source = if (image == null) "手动" else "图文"
+                }
                 if (standalone) standalone = false
-                source = if (image == null) "手动" else "图文"
                 edited()
                 updateSummary()
             }
@@ -354,11 +393,27 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         val p = profile()
         lastProfile = p
         val who = author.value().ifBlank { "原帖" }
-        val quoteTag = if (quotation.value().isBlank()) "" else " · 含引用"
+        val quoteTag = buildString {
+            if (quotation.value().isNotBlank()) append(" · 含引用")
+            if (lock?.partial == true) append(" · 片段")
+            if (lock?.media == true) append(" · 图片说明")
+            if (original.length() > 280) append(" · ${original.length()} 字符")
+            if (thread.isNotEmpty()) append(" · 另 ${thread.size} 条")
+            if (pictures.isNotEmpty()) append(" · ${pictures.size} 图")
+        }
+        nextScreen.show(!share && !waitingForTarget && !standalone &&
+            (original.length() > 0 || image != null))
+        addMore.show(!share && !waitingForTarget && !standalone && original.length() > 0 &&
+            newMaterial(lock, thread, lastRead).isNotEmpty())
+        look.text = if (switchingSource()) "用图换帖" else "看图"
+        crop.text = if (switchingSource()) "圈图换帖" else "圈图"
+        picked.show(!switchingSource())
+        photo.show(!switchingSource())
         preview.text = when {
+            switchingSource() -> "请选新帖，或用图换帖 · 保留你的观点"
             standalone -> "独立表达 · 只翻译我的话"
-            original.value().isNotEmpty() -> "$who$quoteTag   ${original.value()}"
-            image != null -> "已选裁剪图 · 生成时发送"
+            original.value().isNotEmpty() -> "$who$quoteTag   ${excerpt(original.value(), 120)}"
+            image != null -> "已选 ${pictures.size} 张图片 · 生成时发送"
             candidates.childCount > 0 -> "选择要回复的帖子 · 仅含可见部分"
             !share && ScreenBridge.current == null -> "开启 X 联动，点猫就能读取当前帖子"
             !share -> "打开 X 的回复框，再点「读 X 原帖」"
@@ -391,6 +446,158 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         }
     }
 
+    private fun choice(title: String, click: () -> Unit) = action(title, false, click).apply {
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        textDirection = TEXT_DIRECTION_FIRST_STRONG
+        pad(12, 8)
+        maxLines = 6
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private fun clearChoices() {
+        waitingForTarget = false
+        browsingExtras = false
+        candidates.removeAllViews()
+    }
+
+    private fun hasSource() = lock != null || image != null || thread.isNotEmpty() ||
+        original.length() > 0 || author.length() > 0 || quotation.length() > 0 || parents.any { it.length() > 0 }
+
+    private fun switchingSource() = waitingForTarget && !browsingExtras && hasSource()
+
+    private fun viewImage(whole: Boolean) {
+        if (!switchingSource() && pictures.size >= 4) { message("最多加入 4 张图。请先移除一张。"); return }
+        if (ScreenBridge.current == null) { host.linkSettings(); return }
+        if (state.busy) { message("请先等待生成完成，或取消本次请求"); return }
+        revokePending()
+        if (whole) host.previewScreen() else host.capture()
+    }
+
+    private fun drawPictures() {
+        photo.removeAllViews()
+        if (pictures.isEmpty()) return
+        val thumbs = row()
+        pictures.forEachIndexed { i, bytes ->
+            val box = column()
+            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+            val thumb = ImageView(c).apply {
+                contentDescription = "图片 ${i + 1}"
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts))
+            }
+            box.addView(thumb, LinearLayout.LayoutParams(108.d(), 88.d()))
+            box.put(action("移除图片") {
+                if (pictures.getOrNull(i) !== bytes) return@action
+                pictures.removeAt(i)
+                edited()
+                source = when {
+                    pictures.isNotEmpty() -> if (original.length() > 0) "图文" else "图片"
+                    lock != null -> "X"
+                    else -> "手动"
+                }
+                drawPictures()
+                updateSummary()
+            })
+            thumbs.cell(box)
+        }
+        photo.put(strip(thumbs), 5)
+    }
+
+    private fun addSeriesChoices(targets: List<Target>, appending: Boolean) {
+        val groups = newMaterial(null, emptyList(), targets).filter { it.author.isNotBlank() }
+            .groupBy { it.author.lowercase(Locale.ROOT) }.values.filter { it.size > 1 }
+        for (group in groups) {
+            val mainPost = group.last()
+            val label = if (appending) "加入同作者" else "连读同作者"
+            val title = if (groups.size == 1) label else "$label ${mainPost.author}"
+            val hint = if (appending) "只加上文" else "回复屏幕上最后一条，可改选"
+            candidates.put(c.label("${mainPost.author} · ${group.size} 条 · $hint", 13, false, palette.muted), 6)
+            candidates.put(action(title) {
+                if (appending) appendMaterial(group) else {
+                    val rest = group.dropLast(1)
+                    Prompt("", mainPost.text, mainPost.author, mainPost.quote, thread = rest)
+                        .materialError()?.let { message(it); return@action }
+                    choose(mainPost, "X")
+                    explicitChoice = true
+                    thread.addAll(rest)
+                    drawPicked()
+                    updateSummary()
+                    message("回复 ${mainPost.author} 最后一条。点已加上文可改选。")
+                    focusOpinion()
+                }
+            }, 3)
+        }
+    }
+
+    private fun drawPicked(expanded: Boolean = false) {
+        picked.removeAllViews()
+        if (thread.isEmpty()) return
+        picked.put(action("已加上文 · ${thread.size} 条") { drawPicked(!expanded) }, 5)
+        if (!expanded) return
+        thread.forEachIndexed { i, t ->
+            picked.put(c.label("${i + 1} · ${t.cardLabel()}", 14), 7)
+            val controls = row()
+            val previous = lock
+            if (previous != null) controls.cell(action("改为回复这条") {
+                if (thread.getOrNull(i) != t || lock != previous) return@action
+                edited()
+                clearChoices()
+                thread[i] = previous
+                lock = t
+                explicitChoice = true
+                filling = true
+                author.setText(t.author); original.setText(t.text); quotation.setText(t.quote)
+                filling = false
+                drawPicked()
+                updateSummary()
+                message("已更换回复对象，原对象保留在上文里")
+            })
+            controls.cell(action("移除") {
+                if (thread.getOrNull(i) != t) return@action
+                edited()
+                thread.removeAt(i)
+                drawPicked(true)
+                updateSummary()
+            })
+            picked.put(controls, 3)
+        }
+    }
+
+    private fun showExtras(targets: List<Target>) {
+        clearChoices()
+        val available = newMaterial(lock, thread, targets)
+        if (available.isEmpty()) {
+            updateSummary()
+            message("这一屏没有新正文，已保留原内容。可滑到下一段再读。")
+            return
+        }
+        revokePending()
+        waitingForTarget = true
+        browsingExtras = true
+        candidates.put(action("取消添加") { clearChoices(); updateSummary(); message("") }, 5)
+        addSeriesChoices(available, true)
+        available.forEach { t ->
+            candidates.put(choice("加入 · ${t.cardLabel()}") { appendMaterial(listOf(t)) }, 5)
+        }
+        updateSummary()
+        message("选要参考的内容。回复对象保持不变。")
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun appendMaterial(targets: List<Target>) {
+        val fresh = newMaterial(lock, thread, targets)
+        if (fresh.isEmpty()) { clearChoices(); updateSummary(); message("这几条已加入"); return }
+        Prompt("", original.value(), author.value(), quotation.value(), parents.map { it.value() },
+            thread = thread + fresh).materialError()?.let { message(it); return }
+        edited()
+        explicitChoice = true
+        thread.addAll(fresh)
+        clearChoices()
+        drawPicked()
+        updateSummary()
+        message("已加入 ${fresh.size} 条上文，回复对象保持不变")
+    }
+
     private fun paste() {
         if (!hasWindowFocus()) { message("请先点输入框，再点粘贴"); return }
         val text = runCatching { c.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
@@ -399,6 +606,12 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private fun choose(t: Target?, from: String, solo: Boolean = false, bytes: ByteArray? = null) {
         edited()
         waitingForTarget = false
+        collecting = false
+        browsingExtras = false
+        explicitChoice = false
+        if (from != "X") lastRead = emptyList()
+        thread.clear()
+        picked.removeAllViews()
         filling = true
         lock = t?.takeIf { from == "X" }
         standalone = solo
@@ -407,19 +620,9 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         original.setText(t?.text.orEmpty())
         quotation.setText(t?.quote.orEmpty())
         parents.forEach { it.setText("") }
-        photo.removeAllViews()
-        image = bytes
-        if (bytes != null) {
-            val thumb = ImageView(c)
-            thumb.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
-            thumb.contentDescription = "即将发送的裁剪图"
-            thumb.adjustViewBounds = true
-            thumb.maxHeight = 164.d()
-            photo.put(thumb, 6)
-            photo.put(action("移除图片") {
-                image = null; photo.removeAllViews(); source = "手动"; edited(); updateSummary()
-            }, 4)
-        }
+        pictures.clear()
+        if (bytes != null) pictures.add(bytes)
+        drawPictures()
         extra.show(false)
         contextInputs.show(false)
         candidates.removeAllViews()
@@ -445,9 +648,11 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
 
     // The original remains pinned once the user has started writing. A later
     // explicit refresh can change the post without dropping their opinion.
-    internal fun shouldInspect(): Boolean = !state.busy && !standalone && image == null &&
-        (lock != null || (original.value().isBlank() && author.value().isBlank() &&
-            quotation.value().isBlank() && parents.all { it.value().isBlank() }))
+    internal fun shouldInspect(): Boolean = !state.busy && !standalone && (collecting ||
+        (image == null && (lock != null || (original.value().isBlank() && author.value().isBlank() &&
+            quotation.value().isBlank() && parents.all { it.value().isBlank() }))))
+
+    internal fun cancelCollection() { collecting = false }
 
     private fun matches(a: Target, b: Target) =
         a.author.equals(b.author, true) && a.text == b.text && a.quote == b.quote
@@ -456,9 +661,22 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         if (disposed || share) return
         if (profile() != lastProfile) changed()
         val targets = result.targets
+        if (collecting && !force) {
+            collecting = false
+            if (targets.isEmpty()) {
+                message(result.message.ifBlank { "没有新正文，已保留本轮。图片和梗图可以点「看图」。" })
+            } else {
+                lastRead = targets
+                showExtras(targets)
+            }
+            return
+        }
+        if (!force && waitingForTarget && (browsingExtras || switchingSource())) return
         waitingForTarget = false
+        browsingExtras = false
         val pinned = lock
-        val active = hasResults || state.busy || intent.value().isNotBlank()
+        val active = hasResults || state.busy || intent.value().isNotBlank() || explicitChoice ||
+            image != null || thread.isNotEmpty() || parents.any { it.length() > 0 }
         candidates.removeAllViews()
         if (!force && (!shouldInspect() || (pinned != null && active))) {
             updateSummary()
@@ -469,35 +687,48 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         }
         if (targets.isEmpty()) {
             if (!active && pinned != null && !force) choose(null, "手动")
+            if (force && hasSource()) {
+                waitingForTarget = true
+                cancelSwitchButton()
+                scroll.scrollTo(0, 0)
+            }
             updateSummary()
             message(result.message)
             return
         }
+        lastRead = targets
         if (targets.size == 1 && targets[0].certain) {
-            if (pinned != null && matches(pinned, targets[0])) {
+            if (pinned != null && matches(pinned, targets[0]) && pinned.partial == targets[0].partial) {
                 updateSummary()
                 message("已核对当前原帖")
             } else choose(targets[0], "X")
             return
         }
         if (pinned != null && !active && !force) choose(null, "手动")
+        lastRead = targets
         waitingForTarget = true
+        addSeriesChoices(targets, false)
         targets.forEachIndexed { i, t ->
-            val summary = t.text.replace('\n', ' ').take(105)
-            candidates.put(action("${i+1} · ${t.author}  $summary${if (t.quote.isNotBlank()) "  [引用]" else ""}") {
+            candidates.put(choice("${i+1} · ${t.cardLabel()}") {
                 choose(t, "X")
+                explicitChoice = true
+                if (t.partial) message("只读到了部分内容。展开原帖后换帖，或点「接着读」补齐。")
                 focusOpinion()
             }, 5)
         }
-        if (force && hasDraft()) candidates.put(action("取消换帖，保留原内容") {
-            candidates.removeAllViews()
-            waitingForTarget = false
-            updateSummary()
-            message("")
-        }, 5)
+        if (force && hasDraft()) cancelSwitchButton()
         updateSummary()
         message(result.message.ifBlank { "点选要回复的帖子，只会使用你选中的内容。" })
         scroll.scrollTo(0, 0)
+    }
+
+    private fun cancelSwitchButton() {
+        candidates.put(action("取消换帖，保留原内容") {
+            clearChoices()
+            lastRead = emptyList()
+            updateSummary()
+            message("")
+        }, 5)
     }
 
     internal fun focusOpinion() {
@@ -516,7 +747,30 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
 
     internal fun reportFill(reason: String) { message(reason) }
 
-    fun setImage(bytes: ByteArray) { if (!disposed) choose(null, "图片", bytes = bytes) }
+    fun setImage(bytes: ByteArray) {
+        if (disposed) return
+        if (switchingSource()) {
+            Prompt("", image = bytes).materialError()?.let { message(it); return }
+            choose(null, "图片", bytes = bytes)
+            explicitChoice = true
+            message("已用图片替换原帖和上文，保留了你的观点")
+            return
+        }
+        if (pictures.any { it.contentEquals(bytes) }) { message("这张图已经在本轮里了"); return }
+        val proposed = pictures + listOf(bytes)
+        Prompt("", image = proposed.first(), extraImages = proposed.drop(1)).materialError()?.let {
+            message(it); return
+        }
+        edited()
+        if (waitingForTarget) clearChoices()
+        standalone = false
+        explicitChoice = true
+        pictures.add(bytes)
+        source = if (original.length() > 0) "图文" else "图片"
+        drawPictures()
+        updateSummary()
+        message(if (profile() == null) "已保留图片，请选择支持图片的视觉模型" else "已加入本轮。点生成才会发送已选图片")
+    }
     fun setText(text: String) {
         if (disposed) return
         choose(Target("", text.trim()), "文本")
@@ -530,7 +784,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         modelList.show(false)
         edited(); updateSummary()
     }
-    fun hasDraft(): Boolean = standalone || lock != null || image != null || hasResults || state.busy ||
+    fun hasDraft(): Boolean = standalone || hasSource() || hasResults || state.busy ||
         listOf(intent, author, original, quotation).plus(parents).any { it.value().isNotBlank() }
 
     private fun edited() {
@@ -558,7 +812,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         discard.show(false)
         if (localDemo) { reset(); return }
         if (waitingForTarget) {
-            message("请先点选要回复的帖子")
+            message(if (browsingExtras) "请选择上文或取消添加" else "请先点选要回复的帖子")
             scroll.smoothScrollTo(0, 0)
             return
         }
@@ -580,19 +834,19 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         if (tone == "custom" && style.value().isBlank()) {
             options.show(true); style.requestFocus(); message("请填写自定义偏好"); return
         }
-        if (original.value().length > 6000 || (listOf(quotation) + parents).any { it.length() > 6000 }) {
-            message("请将每段上下文裁短至 6000 字符以内"); return
-        }
-        // Drop unselected targets before handing the request to a worker.
-        candidates.removeAllViews()
         val data = Prompt(
             intentZh = intent.value(), target = original.value(), author = author.value(),
             quote = quotation.value(), parents = parents.map { it.value() }.filter { it.isNotBlank() },
-            image = image, tone = tone, locale = if (british) "en-GB" else "en-US",
+            image = image, extraImages = pictures.drop(1), thread = thread.toList(),
+            tone = tone, locale = if (british) "en-GB" else "en-US",
             style = style.value(), softLimit = amount,
             mode = when { note.isNotEmpty() -> "revise"; standalone -> "standalone"; else -> "reply" },
             revisionNote = note, previousEnglish = previous
         )
+        data.materialError()?.let { message(it); return }
+        lastRead = emptyList()
+        addMore.show(false)
+        candidates.removeAllViews()
         request(p, data) { r ->
             if (r.question.isNotBlank()) {
                 message("请在观点中补充后再生成")
@@ -723,7 +977,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
                 }
             }
             val controls = row()
-            val canFill = selected != null && !share && !localDemo
+            val canFill = selected != null && !selected.partial && !selected.media && selected.author.isNotBlank() && !share && !localDemo
             val canReplace = host.canReplaceSelection && !localDemo
             if (canFill) {
                 controls.cell(action("填入 X", true) {
@@ -763,7 +1017,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     // Recheck at handoff, including a retry after the keyboard releases focus.
     internal fun canInsert(target: Target): Boolean =
         !disposed && !stale && !state.busy && !waitingForTarget &&
-            discard.visibility != VISIBLE && lock == target && lastProfile == profile()
+            discard.visibility != VISIBLE && !target.partial && !target.media && target.author.isNotBlank() && lock == target && lastProfile == profile()
 
     internal fun stage(target: Target, text: String) {
         revokePending()

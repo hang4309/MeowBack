@@ -163,7 +163,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun home() {
-        page("喵击联动  ·  1.1")
+        page("喵击联动  ·  1.2")
         val active = Profiles.active(this, false)
         val image = Profiles.active(this, true)
         val accounts = ChatAuth.accounts(this)
@@ -206,7 +206,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun explainLink() {
-        confirm("开启 X 读帖与填入", "在系统无障碍设置里选择「喵击联动 · X 读帖与填入」。点猫时读取当前 X 帖子，点填入时重新核对原帖和空白回复框。不会自动发送、覆盖草稿或自动截图。\n\n仅在你点圈图并确认后截取一帧。点生成会把选定材料和观点发给所选模型。可以随时在同一位置关闭。", "去系统设置") {
+        confirm("开启 X 读帖与填入", "在系统无障碍设置里选择「喵击联动 · X 读帖与填入」。点猫时读取当前 X 帖子，点填入时重新核对原帖和空白回复框。不会自动发送、覆盖草稿或自动截图。\n\n点「看图」预览当前 X 画面，或点「圈图」手动选区。每次只截取一帧，确认的图片才会加入本轮。点生成会把选定材料和观点发给所选模型。可以随时在同一位置关闭。", "去系统设置") {
             openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
     }
@@ -224,7 +224,7 @@ class SettingsActivity : Activity() {
         val allowed = Settings.canDrawOverlays(this)
         val live = allowed && OverlayService.running
         statusOverlay?.text = when {
-            live -> "服务已启动。可以在通知中管理悬浮球。"
+            live -> "服务已启动。浮窗中间下滑即可收起，正文滚动时可从顶部下滑。"
             allowed -> "权限已就绪。开启后可在其他应用上方写回复。"
             else -> "需要允许显示在其他应用上层，才能随时点开小猫。"
         }

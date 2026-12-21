@@ -21,12 +21,12 @@ jobs:
           persist-credentials: false
       - name: Verify the published APK before installing
         run: |
-          echo '89e51a3c57981bfdd24dbdad1d94b99820bbb8b6a4ad539c60b84e7fe974b717  MeowBack-1.1.0-APK.zip' | sha256sum -c -
-          unzip -p MeowBack-1.1.0-APK.zip MeowBack-1.1.0.apk > previous.apk
           echo '1304c2b088ea8b2822a83879bb0880aadd65e965b4906622a8c012ffa2fe9649  MeowBack-1.1.3-APK.zip' | sha256sum -c -
-          unzip -p MeowBack-1.1.3-APK.zip MeowBack-1.1.3.apk > preview.apk
-          echo '58b6b9c1a519ff64581ea778dbc0829a236f285e51abcc32a1e0c2f9057766e4  preview.apk' | sha256sum -c -
-          echo '275ef704d624c3b21f8959b140997bad36c189f37089e26e11657a80aa373f53  previous.apk' | sha256sum -c -
+          unzip -p MeowBack-1.1.3-APK.zip MeowBack-1.1.3.apk > previous.apk
+          echo '6d0d8766ceb04ccac22a54aebda4617b257e4565af319360d3a76345a48fb6f4  MeowBack-1.2.0-APK.zip' | sha256sum -c -
+          unzip -p MeowBack-1.2.0-APK.zip MeowBack-1.2.0.apk > preview.apk
+          echo '4d01f498c123c89185fab22a7a30b9133eceda72197c65b7fcc62ed502a2a215  preview.apk' | sha256sum -c -
+          echo '58b6b9c1a519ff64581ea778dbc0829a236f285e51abcc32a1e0c2f9057766e4  previous.apk' | sha256sum -c -
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose preview.apk
       - name: Start an empty emulator and test the preview offline
         run: |
@@ -62,5 +62,5 @@ jobs:
           else
             adb install preview.apk
           fi
-          adb shell dumpsys package dev.meowback.android.linked | grep -F "versionName=1.1.3"
+          adb shell dumpsys package dev.meowback.android.linked | grep -F "versionName=1.2.0"
           python3 ci/verify_linked.py || { adb logcat -b crash -d | tail -n 55; exit 1; }

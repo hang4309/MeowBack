@@ -101,8 +101,10 @@ interface Host {
     fun linkSettings() = settings()
     fun collapse()
     fun expand()
+    fun reposition() {}
     fun settings()
     fun capture()
+    fun previewScreen() = capture()
     fun fill(target: Target, english: String)
     fun copy(text: String, collapse: Boolean)
 }
