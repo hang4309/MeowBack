@@ -1,5 +1,38 @@
 # Verification · 验收记录
 
+## 1.2.0 · 2026-12-21
+
+[MeowBack-1.2.0-APK.zip](https://github.com/hang4309/MeowBack/raw/refs/heads/downloads/MeowBack-1.2.0-APK.zip) · [Android build](https://github.com/hang4309/MeowBack/actions/runs/50737569480) · [Android 16 cross-app tests](https://github.com/hang4309/MeowBack/actions/runs/50737569437) · [Signed APK](https://github.com/hang4309/MeowBack/actions/runs/50737911680)
+
+| Check / 检查 | Result / 结果 | Scope / 范围 |
+| --- | --- | --- |
+| JVM + Robolectric | 105/105 | Post parsing, source switching, context limits, images, gestures and API mocks / 读帖、换帖、上文限制、图片、手势和模拟接口 |
+| Android 16 · Reading / 读帖 | 5/5 | Linked spans and Unicode, a crowded feed, 7,700+ UTF-16 units, one author's series and swipe down / 链接和表情、多人同屏、长文、同作者连发和下滑收起 |
+| Android 16 · Drafts / 草稿 | 9/9 | Empty, occupied, deferred, blank, late edit, cancel, multiline and changed posts / 空框、已有草稿、延迟确认、空观点、临时输入、取消、多行和换帖 |
+| Android 16 · Protection / 防误填 | 9/9 | Wrong recipient, search, same-author switch, stale reply, leaving the app, multiple fields, password and control / 错对象、搜索、同作者换帖、旧回复、切应用、多输入框、密码及对照 |
+| Signed APK / 签名包 | 3/3 | Android 11 and 14 clean install, Android 16 upgrade from 1.1.3 / 安卓 11、14 全新安装，安卓 16 从 1.1.3 覆盖升级 |
+
+**Local build** — All 105 tests ran. Android Lint reported zero errors and 21 warnings covering localization, tooling, touch accessibility and other checks. APK signature verification, alignment checks and ZIP integrity checks passed. The certificate matches the published 1.1.3 APK.
+
+**本地构建**　105 项测试均已执行。Android Lint 报告 0 个错误和 21 条警告，包括本地化、开发工具、触控无障碍等。APK 签名、对齐、ZIP 完整性检查通过。证书与已发布的 1.1.3 相同。
+
+**What was measured** — The [test driver](ci/fixture/Runner.java) injects a short 10 dp movement, then a 120 dp swipe from the post summary, reopens the cat and checks the exact opinion and source while the host reply stays empty. For the four reading cases the [offline model](ci/prepare-fixture.sh) checks author, body, thread order and absence of unintended attachments before returning draft suggestions. No cross-app case sends a post. The independent signed APK run checks the actual ZIP, launch, login cancellation, offline sample, share, text selection, overlay and permission revocation.
+
+**如何验证**　测试程序先轻划 10 dp，再从原帖预览中央向下划 120 dp，确认悬浮猫重新出现。点开后核对观点框里的测试文字和原帖，同时检查宿主回复框为空。四种读帖测试在生成前逐项核对作者、正文、上文顺序和附件。签名包另行从下载 ZIP 解压安装，检查启动、取消登录、离线样例、分享、选区、悬浮窗和撤销权限。
+
+**Earlier failures** — On the [first run](https://github.com/hang4309/MeowBack/actions/runs/50736762327), the crowded-feed case encountered a disconnected accessibility service before reaching post selection. The driver now waits for the old service to unbind and the app to report a new connection before starting each case. A [unit test](https://github.com/hang4309/MeowBack/actions/runs/50736762360) also exposed a zero-height synthetic scroll child. Its content now has a minimum height and the assertions verify actual scrolling. Two additional tests cover replacing an old target with a picture and backing out of an empty read.
+
+**首轮问题**　多人同屏场景尚未进入选帖就遇到了无障碍服务未连接。复测前会等待旧服务解绑，并检查应用已报告连接。另一个模拟长帖的测试页面实际高度为零，已设置最小高度并检验滚动距离。新增两项测试，检查用图换帖时清除旧材料，以及读取为空后取消换帖能否恢复。
+
+**Limits** — The cross-app tests use a synthetic host, a disposable client without Internet permission and an offline model. Image checks use local previews and mock request bodies. No physical phone, live X feed, account login, paid inference or visual-model interpretation was tested.
+
+**验证边界**　跨应用测试使用模拟帖子应用和去掉联网权限的临时客户端。图片测试覆盖本地预览和模拟请求，未测试实体手机、真实 X 信息流、账号授权、付费调用或视觉模型实际理解效果。
+
+- Package / 包名 `dev.meowback.android.linked` · versionCode `6` · minSdk 30 · targetSdk 36
+- ZIP SHA-256 `6d0d8766ceb04ccac22a54aebda4617b257e4565af319360d3a76345a48fb6f4`
+- APK SHA-256 `4d01f498c123c89185fab22a7a30b9133eceda72197c65b7fcc62ed502a2a215`
+- Signing certificate SHA-256 / 签名证书指纹 `8790d1cf859fb58ba48fb432753c7dd4c6dc0a13870ef5233a4df635eb1c1553`
+
 ## 1.1.3 · 喵击联动 · 2026-12-21
 
 [MeowBack-1.1.3-APK.zip](https://github.com/hang4309/MeowBack/raw/refs/heads/downloads/MeowBack-1.1.3-APK.zip) · [Android build](https://github.com/hang4309/MeowBack/actions/runs/50722686933) · [Android 16 cross-app checks](https://github.com/hang4309/MeowBack/actions/runs/50722686891) · [Signed app checks](https://github.com/hang4309/MeowBack/actions/runs/50722220046)
