@@ -221,10 +221,32 @@ public final class Runner extends Instrumentation {
         }
         // Verify the host EditText itself, not just a preview in the overlay.
         phase = "verify final draft";
-        SystemClock.sleep(1700);
         String expected = mode.equals("multiline") ? MULTILINE : writes ? RESPONSE :
                 mode.equals("occupied") ? "Original draft" :
                 mode.equals("late") ? "Still typing" : "";
+        if (writes) {
+            // The test host may still be waiting on a binder callback on a cold emulator.
+            // Wait on the actual field, never click Fill a second time.
+            long started = SystemClock.elapsedRealtime();
+            String[] value = {""};
+            while (true) {
+                runOnMainSync(() -> value[0] = ((EditText)screen.findViewById(R.id.reply_text)).getText().toString());
+                if (!value[0].isEmpty()) break;
+                if (SystemClock.elapsedRealtime() - started >= 12000) {
+                    labels.clear();
+                    for (AccessibilityWindowInfo win : ui.getWindows()) {
+                        AccessibilityNodeInfo root = win.getRoot();
+                        if (root != null && APP.equals(value(root.getPackageName()))) locate(root, APP, a -> false);
+                    }
+                    throw new AssertionError("Host still empty after 12s");
+                }
+                SystemClock.sleep(120);
+            }
+            System.out.println("Host populated after " + (SystemClock.elapsedRealtime() - started) + " ms observation");
+        }
+        assertDraft(screen, expected);
+        // Preserve the original stability check as a second independent assertion.
+        SystemClock.sleep(1700);
         assertDraft(screen, expected);
         if (mode.equals("multiple")) {
             boolean[] untouched = {false};
