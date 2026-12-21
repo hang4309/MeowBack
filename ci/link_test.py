@@ -24,6 +24,7 @@ def run(mode):
     print("Testing", mode, flush=True)
     result = shell("am", "instrument", "-w", "-e", "mode", mode, HOST + "/.Runner")
     print(result, flush=True)
+    print(shell("logcat", "-d", "-t", "1000", "-s", "FixtureInspection:I").splitlines()[-6:], flush=True)
     if "result=PASS " + mode not in result:
         raise AssertionError(f"Cross-app check failed in mode {mode}")
 

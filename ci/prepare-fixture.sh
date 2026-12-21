@@ -15,6 +15,9 @@ def change(path, old, new):
     assert data.count(old) == 1, old
     path.write_text(data.replace(old,new))
 change(bridge, 'const val X = "com.twitter.android"', 'const val X = "dev.meowback.fixture"')
+overlay = src / "OverlayService.kt"
+change(overlay, 'val delay = outcome.nextInspection(number, SystemClock.elapsedRealtime() - started)',
+       'android.util.Log.i("FixtureInspection", "check=$number status=$outcome elapsed=" + (SystemClock.elapsedRealtime() - started))\n            val delay = outcome.nextInspection(number, SystemClock.elapsedRealtime() - started)')
 change(manifest, '<uses-permission android:name="android.permission.INTERNET"/>', '')
 change(panel, 'private fun profile() = Profiles.active(c, image != null)',
        'private fun profile() = Profile(id = "local-test", name = "Test", model = "offline", base = "https://fixture.invalid/v1")')

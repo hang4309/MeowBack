@@ -394,14 +394,21 @@ class OverlayService : Service(), Host {
         panel.revokePending()
         removeLayer()
         val ticket = ++epoch
-        fun attempt(retry: Boolean) {
+        val started = SystemClock.elapsedRealtime()
+        fun attempt(number: Int) {
             if (ticket != epoch || !ready() || editor !== panel || ScreenBridge.current !== bridge) return
+            if (SystemClock.elapsedRealtime() - started > 3000L) {
+                panel.reportFill(InsertResult.WINDOW_PENDING.message)
+                sheet()
+                return
+            }
             if (!panel.canInsert(target)) {
                 panel.reportFill("内容或连接已变化，已停止填入，请重新确认")
                 sheet()
                 return
             }
             val outcome = bridge.insert(target, english)
+            val delay = outcome.nextInspection(number, SystemClock.elapsedRealtime() - started)
             when {
                 outcome == InsertResult.FILLED -> {
                     clear()
@@ -412,8 +419,7 @@ class OverlayService : Service(), Host {
                     hint(outcome.message)
                     showBall()
                 }
-                outcome.mayRecheck && retry ->
-                    main.postDelayed({ attempt(false) }, 320)
+                delay != null -> main.postDelayed({ attempt(number + 1) }, delay)
                 allowStage && (outcome == InsertResult.OPEN_REPLY || outcome == InsertResult.RETRY) -> {
                     panel.stage(target, english)
                     showBall()
@@ -425,6 +431,6 @@ class OverlayService : Service(), Host {
                 }
             }
         }
-        main.postDelayed({ attempt(true) }, 180)
+        main.postDelayed({ attempt(0) }, 180)
     }
 }
