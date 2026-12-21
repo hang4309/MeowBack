@@ -27,6 +27,21 @@ class RecoveryTest {
         assertFalse(InsertResult.WINDOW_PENDING.message.contains("权限"))
     }
 
+    @Test fun reinspectionHasAHardDeadlineAndCannotRepeatAWritingAttempt() {
+        for (result in InsertResult.entries) {
+            if (!result.mayRecheck) {
+                for (attempt in 0..5) assertNull(result.nextInspection(attempt, 200L))
+                continue
+            }
+            var elapsed = 180L
+            repeat(4) { n -> elapsed += requireNotNull(result.nextInspection(n, elapsed)) }
+            assertTrue(elapsed in 2000..3000)
+            assertNull(result.nextInspection(4, elapsed))
+            assertNull(result.nextInspection(0, 2800L))
+            assertNull(result.nextInspection(0, 3100L))
+        }
+    }
+
     @Test fun doubleTapDuringASlowResponseThenCancelMakesOnlyOneHttpRequest() {
         MockWebServer().use { server ->
             server.start()

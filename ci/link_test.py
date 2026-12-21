@@ -24,6 +24,7 @@ def run(mode):
     print("Testing", mode, flush=True)
     result = shell("am", "instrument", "-w", "-e", "mode", mode, HOST + "/.Runner")
     print(result, flush=True)
+    print(shell("logcat", "-d", "-t", "1000", "-s", "FixtureInspection:I").splitlines()[-6:], flush=True)
     if "result=PASS " + mode not in result:
         raise AssertionError(f"Cross-app check failed in mode {mode}")
 
@@ -33,8 +34,8 @@ if __name__ == "__main__":
             shell("getprop", key) == "1" for key in ("ro.kernel.qemu", "ro.boot.qemu")):
         raise SystemExit("Use a clean GitHub Actions emulator for this test.")
     groups = {
-        "drafts": ("empty", "occupied", "pending", "blank", "late", "cancel", "multiline", "newpost"),
-        "protection": ("wrong", "search", "newpost", "stale", "switch", "multiple", "password", "newpost"),
+        "drafts": ("empty", "occupied", "pending", "blank", "late", "cancel", "multiline", "newpost", "empty"),
+        "protection": ("wrong", "search", "newpost", "stale", "switch", "multiple", "password", "newpost", "empty"),
     }
     group = os.environ.get("TEST_GROUP")
     modes = groups[group] if group else groups["drafts"] + groups["protection"]

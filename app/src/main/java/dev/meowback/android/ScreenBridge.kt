@@ -32,6 +32,18 @@ enum class InsertResult(val message: String) {
 
     // Both cases occur before any attempt to write. Never replay ACTION_SET_TEXT.
     internal val mayRecheck: Boolean get() = this == RETRY || this == WINDOW_PENDING
+
+    internal fun nextInspection(attempt: Int, elapsed: Long): Long? {
+        if (!mayRecheck || elapsed !in 0..3000) return null
+        val delay = when (attempt) {
+            0 -> 250L
+            1 -> 400L
+            2 -> 600L
+            3 -> 900L
+            else -> return null
+        }
+        return delay.takeIf { elapsed + it <= 3000 }
+    }
 }
 
 /**
