@@ -43,7 +43,10 @@ def find(label, tap=False):
 
 shell("am", "force-stop", APP)
 launch("SettingsActivity")
-find("Continue with ChatGPT")
+find("Continue with ChatGPT", tap=True)
+find("使用 ChatGPT 登录")
+find("取消", tap=True)
+find("还没选择模型")
 find("允许悬浮显示")
 find("管理 X 联动权限", tap=True)
 find("开启 X 读帖与填入")
@@ -82,6 +85,9 @@ for _ in range(12):
         break
 else:
     raise AssertionError("Overlay service stayed alive after permission was revoked")
+# Confirm the open screen refreshes without tapping Back or relaunching.
+find("允许悬浮显示")
+shell("am", "force-stop", APP)
 launch("SettingsActivity")
 find("允许悬浮显示")
 print("PASS permission revocation and restart")

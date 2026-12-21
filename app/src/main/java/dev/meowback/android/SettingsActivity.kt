@@ -22,6 +22,14 @@ import android.widget.*
 import java.util.UUID
 import kotlin.concurrent.thread
 
+/** In-process only. All three components run on the main thread. */
+internal object LinkStatus {
+    private val listeners = mutableSetOf<() -> Unit>()
+    fun observe(refresh: () -> Unit) { listeners.add(refresh) }
+    fun remove(refresh: () -> Unit) { listeners.remove(refresh) }
+    fun changed() { listeners.toList().forEach { it() } }
+}
+
 class SettingsActivity : Activity() {
     companion object { const val OPEN_LINK = "dev.meowback.android.linked.SETUP" }
     private val colors by lazy { Palette(this) }
@@ -62,6 +70,19 @@ class SettingsActivity : Activity() {
     @Deprecated("Legacy Android back dispatch")
     override fun onBackPressed() = goBack()
 
+    private val refreshStatus: () -> Unit = { refreshPermissions() }
+
+    override fun onStart() {
+        super.onStart()
+        LinkStatus.observe(refreshStatus)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        refreshPermissions()
+        if (intent.action == OPEN_LINK && ScreenBridge.current == null) explainLink()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshPermissions()
@@ -69,6 +90,7 @@ class SettingsActivity : Activity() {
     }
 
     override fun onStop() {
+        LinkStatus.remove(refreshStatus)
         secretField?.text?.clear()
         super.onStop()
     }
@@ -200,7 +222,7 @@ class SettingsActivity : Activity() {
 
     private fun refreshPermissions() {
         val allowed = Settings.canDrawOverlays(this)
-        val live = OverlayService.running
+        val live = allowed && OverlayService.running
         statusOverlay?.text = when {
             live -> "服务已启动。可以在通知中管理悬浮球。"
             allowed -> "权限已就绪。开启后可在其他应用上方写回复。"

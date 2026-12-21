@@ -102,6 +102,7 @@ class OverlayService : Service(), Host {
         try {
             startForeground(NOTIFY, notification())
             running = true
+            LinkStatus.changed()
             if (!Settings.canDrawOverlays(this)) {
                 hint("请在设置里允许喵击显示在其他应用上层")
                 stopSelf()
@@ -114,6 +115,7 @@ class OverlayService : Service(), Host {
     }
     override fun onDestroy() {
         running = false
+        LinkStatus.changed()
         ScreenBridge.onLeave = null
         runCatching { appOps.stopWatchingMode(watcher) }
         unregisterReceiver(receiver)
@@ -394,6 +396,11 @@ class OverlayService : Service(), Host {
         val ticket = ++epoch
         fun attempt(retry: Boolean) {
             if (ticket != epoch || !ready() || editor !== panel || ScreenBridge.current !== bridge) return
+            if (!panel.canInsert(target)) {
+                panel.reportFill("内容或连接已变化，已停止填入，请重新确认")
+                sheet()
+                return
+            }
             val outcome = bridge.insert(target, english)
             when {
                 outcome == InsertResult.FILLED -> {

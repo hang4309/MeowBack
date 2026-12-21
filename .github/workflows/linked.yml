@@ -9,7 +9,12 @@ jobs:
   reply:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [drafts, protection]
     env:
+      TEST_GROUP: ${{ matrix.group }}
       API: 36
     steps:
       - uses: actions/checkout@v6
