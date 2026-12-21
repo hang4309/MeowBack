@@ -32,9 +32,18 @@ if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true" or not any(
             shell("getprop", key) == "1" for key in ("ro.kernel.qemu", "ro.boot.qemu")):
         raise SystemExit("Use a clean GitHub Actions emulator for this test.")
+    failed = []
     try:
-        for mode in ("empty", "occupied", "wrong", "pending"):
-            run(mode)
+        for mode in ("empty", "occupied", "wrong", "pending", "blank", "late",
+                     "search", "newpost", "cancel", "stale"):
+            try:
+                run(mode)
+            except (AssertionError, subprocess.SubprocessError) as error:
+                failed.append(mode)
+                print(f"FAIL {mode}: {error}", flush=True)
+                shell("am", "force-stop", HOST)
+        if failed:
+            raise SystemExit("Failures: " + ", ".join(failed))
     finally:
         shell("settings", "delete", "secure", "enabled_accessibility_services")
         shell("settings", "put", "secure", "accessibility_enabled", "0")
