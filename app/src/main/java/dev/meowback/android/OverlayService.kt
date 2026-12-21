@@ -412,8 +412,8 @@ class OverlayService : Service(), Host {
                     hint(outcome.message)
                     showBall()
                 }
-                outcome == InsertResult.RETRY && retry ->
-                    main.postDelayed({ attempt(false) }, 220)
+                outcome.mayRecheck && retry ->
+                    main.postDelayed({ attempt(false) }, 320)
                 allowStage && (outcome == InsertResult.OPEN_REPLY || outcome == InsertResult.RETRY) -> {
                     panel.stage(target, english)
                     showBall()

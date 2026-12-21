@@ -23,11 +23,15 @@ enum class InsertResult(val message: String) {
     FILLED("已填入 X 草稿，请核对后自行发送"),
     UNVERIFIED("已尝试写入，请检查 X 回复框。不会再写一次"),
     RETRY("回复框还没有焦点。点一下 X 里的空回复框后再试"),
+    WINDOW_PENDING("还没识别到 X 窗口。请全屏打开原帖，待页面稳定后再试"),
     OPEN_REPLY("请在 X 打开这条帖子的回复框"),
     UNSAFE("当前不是唯一可写的 X 回复框，请打开原帖的空白回复框"),
     OCCUPIED("回复框里已有内容，喵击不会覆盖草稿"),
     WRONG_TARGET("原帖或回复对象未匹配，请让原帖和回复对象显示在屏幕上"),
-    NO_ACCESS("请检查喵击的无障碍权限，并全屏打开 X")
+    NO_ACCESS("请检查喵击的无障碍权限，并全屏打开 X");
+
+    // Both cases occur before any attempt to write. Never replay ACTION_SET_TEXT.
+    internal val mayRecheck: Boolean get() = this == RETRY || this == WINDOW_PENDING
 }
 
 /**
@@ -240,7 +244,7 @@ class ScreenBridge : AccessibilityService() {
                 val accepted = e.performAction(Node.ACTION_SET_TEXT, args)
                 if (accepted && e.refresh() && e.writable(window) && e.text?.toString() == english)
                     InsertResult.FILLED else InsertResult.UNVERIFIED
-            } ?: InsertResult.NO_ACCESS
+            } ?: if (current === this) InsertResult.WINDOW_PENDING else InsertResult.NO_ACCESS
         } catch (_: Exception) { if (attempted) InsertResult.UNVERIFIED else InsertResult.NO_ACCESS }
     }
 
