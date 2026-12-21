@@ -202,6 +202,13 @@ public final class Runner extends Instrumentation {
                 click("收起");
             } else click("确认填入 X 草稿");
         } else if (!writes) {
+            // Verify the real input before testing the wording, even if a window
+            // transition led to a different diagnostic than expected.
+            phase = "check protected draft before checking refusal";
+            SystemClock.sleep(650);
+            assertDraft(screen, mode.equals("occupied") ? "Original draft" :
+                    mode.equals("late") ? "Still typing" : "");
+            System.out.println("Protected input unchanged in " + mode);
             String reason;
             switch (mode) {
                 case "occupied": case "late": reason = "回复框里已有内容"; break;

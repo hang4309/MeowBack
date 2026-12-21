@@ -23,9 +23,9 @@ jobs:
         run: |
           echo '89e51a3c57981bfdd24dbdad1d94b99820bbb8b6a4ad539c60b84e7fe974b717  MeowBack-1.1.0-APK.zip' | sha256sum -c -
           unzip -p MeowBack-1.1.0-APK.zip MeowBack-1.1.0.apk > previous.apk
-          echo '5125a3c288f8e24185e2726e9f9cd1285f21fa5c99b9a483a3764c3b9e4f3106  MeowBack-1.1.1-APK.zip' | sha256sum -c -
-          unzip -p MeowBack-1.1.1-APK.zip MeowBack-1.1.1.apk > preview.apk
-          echo '856b4457adf9eb183222ff425d16e99bb04cba279ec24b366b95c4d3b3af1e4c  preview.apk' | sha256sum -c -
+          echo 'a1e286fc586b38a0e3c827326ade4662f938f63847fae44766166d144bf0d906  MeowBack-1.1.2-APK.zip' | sha256sum -c -
+          unzip -p MeowBack-1.1.2-APK.zip MeowBack-1.1.2.apk > preview.apk
+          echo 'f4838d8ff6946ea85134864a11a2fbec258b27e4505fa7bdb292c70bdb4e7ee2  preview.apk' | sha256sum -c -
           echo '275ef704d624c3b21f8959b140997bad36c189f37089e26e11657a80aa373f53  previous.apk' | sha256sum -c -
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose preview.apk
       - name: Start an empty emulator and test the preview offline
@@ -62,5 +62,5 @@ jobs:
           else
             adb install preview.apk
           fi
-          adb shell dumpsys package dev.meowback.android.linked | grep -F "versionName=1.1.1"
+          adb shell dumpsys package dev.meowback.android.linked | grep -F "versionName=1.1.2"
           python3 ci/verify_linked.py || { adb logcat -b crash -d | tail -n 55; exit 1; }

@@ -17,6 +17,16 @@ class RecoveryTest {
     private val connection = Profile(model = "offline-test", stream = false)
     private val prompt = Prompt("这涨幅有点大", target = "Prices rose again.")
 
+    @Test fun onlyAWakingWindowOrAnUnfocusedEditorCanTriggerAnExtraInspection() {
+        assertEquals(setOf(InsertResult.RETRY, InsertResult.WINDOW_PENDING),
+            InsertResult.entries.filter { it.mayRecheck }.toSet())
+        assertFalse(InsertResult.UNVERIFIED.mayRecheck)
+        assertFalse(InsertResult.FILLED.mayRecheck)
+        assertFalse(InsertResult.NO_ACCESS.mayRecheck)
+        assertFalse(InsertResult.WRONG_TARGET.mayRecheck)
+        assertFalse(InsertResult.WINDOW_PENDING.message.contains("权限"))
+    }
+
     @Test fun doubleTapDuringASlowResponseThenCancelMakesOnlyOneHttpRequest() {
         MockWebServer().use { server ->
             server.start()
