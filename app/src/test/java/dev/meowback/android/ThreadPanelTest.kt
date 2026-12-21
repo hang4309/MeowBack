@@ -144,6 +144,36 @@ class ThreadPanelTest {
         assertTrue(panel.canInsert(last))
     }
 
+    @Test fun imageDuringPostChangeReplacesOldAuthorContextAndPhotos() {
+        panel.opened(listOf(first, last))
+        tap("连读同作者")
+        input().setText(opinion)
+        panel.setImage(photo(33))
+        panel.onRead(ReadResult(listOf(outsider, first)), true)
+        assertTrue(has("用图换帖"))
+        assertFalse(panel.canInsert(last))
+        panel.opened(emptyList())
+        assertTrue(has("用图换帖"))
+        panel.setImage(photo(34))
+        assertEquals(1, buttons("移除图片").size)
+        assertFalse(has(last.text))
+        assertFalse(has("已加上文"))
+        assertFalse(panel.canInsert(last))
+        assertEquals(opinion, input().text.toString())
+    }
+
+    @Test fun failedSwitchCannotSilentlyReuseOldPostAndIsReversible() {
+        panel.opened(listOf(last))
+        input().setText(opinion)
+        panel.onRead(ReadResult(message = "没有正文"), true)
+        assertFalse(panel.canInsert(last))
+        assertTrue(has("用图换帖"))
+        tap("取消换帖，保留原内容")
+        assertTrue(panel.canInsert(last))
+        assertTrue(has(last.text))
+        assertEquals(opinion, input().text.toString())
+    }
+
     private fun photo(width: Int): ByteArray {
         val bitmap = Bitmap.createBitmap(width, 32, Bitmap.Config.ARGB_8888)
         val buffer = ByteArrayOutputStream()

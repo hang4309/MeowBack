@@ -75,7 +75,12 @@ class SwipeSheetTest {
 
     private fun scrollable(): ScrollView {
         val scroll = ScrollView(activity)
-        scroll.addView(View(activity).apply { setOnClickListener { clicks++ } }, -1, activity.dp(1500))
+        // A ScrollView gives children an unspecified height. Supply intrinsic content
+        // so this view is taller than the viewport even before the first gesture.
+        scroll.addView(View(activity).apply {
+            minimumHeight = activity.dp(1500)
+            setOnClickListener { clicks++ }
+        }, -1, -2)
         mount(scroll)
         return scroll
     }
@@ -113,7 +118,7 @@ class SwipeSheetTest {
     @Test fun pullingDownToReadEarlierContentIsNotDismissal() {
         val scroll = scrollable()
         scroll.scrollTo(0, activity.dp(260))
-        assertTrue(scroll.canScrollVertically(-1))
+        assertTrue("height=${scroll.height} content=${scroll.getChildAt(0).height} y=${scroll.scrollY}", scroll.canScrollVertically(-1))
         gesture()
         assertNoAction()
         assertTrue(scroll.scrollY < activity.dp(260))

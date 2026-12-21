@@ -101,6 +101,7 @@ interface Host {
     fun linkSettings() = settings()
     fun collapse()
     fun expand()
+    fun reposition() {}
     fun settings()
     fun capture()
     fun previewScreen() = capture()

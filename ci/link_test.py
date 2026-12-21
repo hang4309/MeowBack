@@ -15,7 +15,13 @@ def shell(*args):
 def run(mode):
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
-    shell("settings", "put", "secure", "enabled_accessibility_services", "null")
+    shell("settings", "delete", "secure", "enabled_accessibility_services")
+    for _ in range(20):
+        if BRIDGE not in shell("dumpsys", "activity", "services", APP):
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("Previous fixture accessibility binding still active")
     shell("am", "force-stop", APP)
     shell("appops", "set", APP, "SYSTEM_ALERT_WINDOW", "allow")
     shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
@@ -33,7 +39,13 @@ def run(mode):
         raise AssertionError("Settings did not get focus: " + str(focus))
     shell("settings", "put", "secure", "enabled_accessibility_services", BRIDGE)
     shell("settings", "put", "secure", "accessibility_enabled", "1")
-    time.sleep(2)
+    # Only set up the disposable emulator. Never retry a scenario or a write.
+    for _ in range(30):
+        if BRIDGE in shell("dumpsys", "activity", "services", APP):
+            break
+        time.sleep(0.35)
+    else:
+        raise AssertionError("Emulator did not bind the accessibility service")
     print("Testing", mode, flush=True)
     result = shell("am", "instrument", "-w", "-e", "mode", mode, HOST + "/.Runner")
     print(result, flush=True)

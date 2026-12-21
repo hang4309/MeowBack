@@ -119,6 +119,8 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private val extra = column()
     private val photo = column()
     private val picked = column()
+    private val look = action("看图") { viewImage(true) }
+    private val crop = action("圈图") { viewImage(false) }
     private val addMore = action("加上文") { showExtras(lastRead) }
     private val nextScreen = action("接着读") {
         if (state.busy) message("请先等待生成完成，或取消本次请求")
@@ -155,10 +157,12 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
                 alpha = .55f
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            root.addView(handle, LinearLayout.LayoutParams(38.d(), 4.d()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = 7.d()
-            })
+            val grip = FrameLayout(c).apply {
+                contentDescription = "切换浮窗上下位置，下滑收起"
+                addView(handle, FrameLayout.LayoutParams(38.d(), 4.d(), Gravity.CENTER))
+                setOnClickListener { host.reposition() }
+            }
+            root.addView(grip, LinearLayout.LayoutParams(match, 18.d()))
         }
         val top = row().apply { pad(12, 5) }
         top.cell(ImageView(c).apply {
@@ -188,7 +192,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         if (!share) {
             sourceTools.cell(read)
             sourceTools.cell(addMore)
-            sourceTools.cell(action("看图") { viewImage(true) })
+            sourceTools.cell(look)
             sourceTools.cell(nextScreen)
         }
         sourceTools.cell(action("编辑") {
@@ -197,7 +201,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         })
         sourceTools.cell(manual)
         sourceTools.cell(action("粘贴原帖") { paste() })
-        if (!share) sourceTools.cell(action("圈图") { viewImage(false) })
+        if (!share) sourceTools.cell(crop)
         contextCard.put(strip(sourceTools), 6)
         contextCard.put(candidates)
         contextCard.put(picked)
@@ -401,7 +405,12 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
             (original.length() > 0 || image != null))
         addMore.show(!share && !waitingForTarget && !standalone && original.length() > 0 &&
             newMaterial(lock, thread, lastRead).isNotEmpty())
+        look.text = if (switchingSource()) "用图换帖" else "看图"
+        crop.text = if (switchingSource()) "圈图换帖" else "圈图"
+        picked.show(!switchingSource())
+        photo.show(!switchingSource())
         preview.text = when {
+            switchingSource() -> "请选新帖，或用图换帖 · 保留你的观点"
             standalone -> "独立表达 · 只翻译我的话"
             original.value().isNotEmpty() -> "$who$quoteTag   ${excerpt(original.value(), 120)}"
             image != null -> "已选 ${pictures.size} 张图片 · 生成时发送"
@@ -451,8 +460,13 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         candidates.removeAllViews()
     }
 
+    private fun hasSource() = lock != null || image != null || thread.isNotEmpty() ||
+        original.length() > 0 || author.length() > 0 || quotation.length() > 0 || parents.any { it.length() > 0 }
+
+    private fun switchingSource() = waitingForTarget && !browsingExtras && hasSource()
+
     private fun viewImage(whole: Boolean) {
-        if (pictures.size >= 4) { message("最多加入 4 张图。请先移除一张。"); return }
+        if (!switchingSource() && pictures.size >= 4) { message("最多加入 4 张图。请先移除一张。"); return }
         if (ScreenBridge.current == null) { host.linkSettings(); return }
         if (state.busy) { message("请先等待生成完成，或取消本次请求"); return }
         revokePending()
@@ -657,7 +671,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
             }
             return
         }
-        if (!force && waitingForTarget && browsingExtras) return
+        if (!force && waitingForTarget && (browsingExtras || switchingSource())) return
         waitingForTarget = false
         browsingExtras = false
         val pinned = lock
@@ -673,6 +687,11 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         }
         if (targets.isEmpty()) {
             if (!active && pinned != null && !force) choose(null, "手动")
+            if (force && hasSource()) {
+                waitingForTarget = true
+                cancelSwitchButton()
+                scroll.scrollTo(0, 0)
+            }
             updateSummary()
             message(result.message)
             return
@@ -697,15 +716,19 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
                 focusOpinion()
             }, 5)
         }
-        if (force && hasDraft()) candidates.put(action("取消换帖，保留原内容") {
-            candidates.removeAllViews()
-            waitingForTarget = false
-            updateSummary()
-            message("")
-        }, 5)
+        if (force && hasDraft()) cancelSwitchButton()
         updateSummary()
         message(result.message.ifBlank { "点选要回复的帖子，只会使用你选中的内容。" })
         scroll.scrollTo(0, 0)
+    }
+
+    private fun cancelSwitchButton() {
+        candidates.put(action("取消换帖，保留原内容") {
+            clearChoices()
+            lastRead = emptyList()
+            updateSummary()
+            message("")
+        }, 5)
     }
 
     internal fun focusOpinion() {
@@ -726,6 +749,13 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
 
     fun setImage(bytes: ByteArray) {
         if (disposed) return
+        if (switchingSource()) {
+            Prompt("", image = bytes).materialError()?.let { message(it); return }
+            choose(null, "图片", bytes = bytes)
+            explicitChoice = true
+            message("已用图片替换原帖和上文，保留了你的观点")
+            return
+        }
         if (pictures.any { it.contentEquals(bytes) }) { message("这张图已经在本轮里了"); return }
         val proposed = pictures + listOf(bytes)
         Prompt("", image = proposed.first(), extraImages = proposed.drop(1)).materialError()?.let {
@@ -754,7 +784,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         modelList.show(false)
         edited(); updateSummary()
     }
-    fun hasDraft(): Boolean = standalone || lock != null || image != null || hasResults || state.busy ||
+    fun hasDraft(): Boolean = standalone || hasSource() || hasResults || state.busy ||
         listOf(intent, author, original, quotation).plus(parents).any { it.value().isNotBlank() }
 
     private fun edited() {

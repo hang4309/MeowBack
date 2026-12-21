@@ -226,6 +226,10 @@ public final class Runner extends Instrumentation {
     }
 
     private void exercise() {
+        // A settings write does not mean Android has bound the service. Require
+        // the app's own onServiceConnected status before touching the cat.
+        await("accessibility service connected", APP,
+                a -> value(a.getText()).contains("已连接 · 点猫自动读帖"));
         click("开启悬浮球");
         phase = "start test host";
         boolean revoked = mode.equals("cancel") || mode.equals("switch");

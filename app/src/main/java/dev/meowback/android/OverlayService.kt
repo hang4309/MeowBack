@@ -317,7 +317,7 @@ class OverlayService : Service(), Host {
         val desired = min(height, max(ctx.dp(340), (height*(if (expanded) .85 else .65)).roundToInt()))
         val p=params(min(ctx.dp(580),width),desired,true)
         p.y=if (top) 0 else height-desired
-        val frame = SwipeSheet(ctx, ::touch, ::collapse) { top = !top; sheet() }
+        val frame = SwipeSheet(ctx, ::touch, ::collapse, ::reposition)
         frame.addView(panel)
         frame.setOnApplyWindowInsetsListener { v,ins ->
             val ime = wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom
@@ -332,6 +332,7 @@ class OverlayService : Service(), Host {
         }
         mount(frame,p) { collapse() }
     }
+    override fun reposition() { top = !top; sheet() }
     override fun expand() { expanded = !expanded; sheet() }
     override fun collapse() { epoch++; removeLayer(); showBall() }
     override fun settings() {
