@@ -94,6 +94,11 @@ fun Context.cat(): Drawable = requireNotNull(getDrawable(R.drawable.cat))
 
 interface Host {
     val ctx: Context
+    val canReplaceSelection: Boolean get() = false
+    fun replaceSelection(text: String) {}
+    fun readPost() {}
+    fun pendingChanged() {}
+    fun linkSettings() = settings()
     fun collapse()
     fun expand()
     fun settings()

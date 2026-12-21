@@ -1,0 +1,64 @@
+package dev.meowback.fixture;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/** Synthetic, offline UI for the isolated accessibility tests. There is no send action. */
+public final class MainActivity extends Activity {
+    private TextView recipient;
+    private EditText reply;
+
+    void changeRecipient() { recipient.setText("Replying to @another"); }
+
+    void showReply() {
+        recipient.setVisibility(View.VISIBLE);
+        reply.setVisibility(View.VISIBLE);
+        reply.requestFocus();
+    }
+
+    private int dp(int n) {
+        return Math.round(n * getResources().getDisplayMetrics().density);
+    }
+
+    private TextView label(LinearLayout parent, String value) {
+        TextView label = new TextView(this);
+        label.setTextSize(18);
+        label.setText(value);
+        label.setPadding(0, dp(6), 0, dp(6));
+        parent.addView(label, -1, -2);
+        return label;
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        String mode = getIntent().getStringExtra("mode");
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(56), dp(20), dp(12));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setId(R.id.tweet_row);
+        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        label(row, "@sample");
+        label(row, "The price went up again.");
+        root.addView(row, -1, -2);
+        recipient = label(root, "wrong".equals(mode) ? "Replying to @another" : "Replying to @sample");
+        reply = new EditText(this);
+        reply.setId(R.id.reply_text);
+        reply.setHint("Post your reply");
+        reply.setShowSoftInputOnFocus(false);
+        reply.setFocusableInTouchMode(true);
+        reply.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        if ("occupied".equals(mode)) reply.setText("Original draft");
+        root.addView(reply, -1, -2);
+        setContentView(root);
+        if ("pending".equals(mode)) {
+            recipient.setVisibility(View.GONE);
+            reply.setVisibility(View.GONE);
+        } else showReply();
+    }
+}

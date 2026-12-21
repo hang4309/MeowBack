@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <permission android:name="dev.meowback.android.INTERNAL" android:protectionLevel="signature"/>
-    <uses-permission android:name="dev.meowback.android.INTERNAL"/>
+    <permission android:name="${applicationId}.INTERNAL" android:protectionLevel="signature"/>
+    <uses-permission android:name="${applicationId}.INTERNAL"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -20,6 +20,11 @@
         <activity android:name=".ShareActivity" android:exported="true"
             android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden">
+            <intent-filter android:label="喵击 · 翻译">
+                <action android:name="android.intent.action.PROCESS_TEXT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>

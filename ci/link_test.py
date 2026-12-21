@@ -1,0 +1,41 @@
+"""Offline cross-app smoke test. Run only on the disposable, clean CI emulator."""
+import os
+import subprocess
+import time
+
+APP = "dev.meowback.android.linked"
+HOST = "dev.meowback.fixture"
+BRIDGE = APP + "/dev.meowback.android.ScreenBridge"
+
+
+def shell(*args):
+    return subprocess.check_output(["adb", "shell", *args], timeout=90, text=True).strip()
+
+
+def run(mode):
+    shell("settings", "put", "secure", "enabled_accessibility_services", "null")
+    shell("am", "force-stop", APP)
+    shell("appops", "set", APP, "SYSTEM_ALERT_WINDOW", "allow")
+    shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+    shell("am", "start", "-W", "-n", APP + "/dev.meowback.android.SettingsActivity")
+    shell("settings", "put", "secure", "enabled_accessibility_services", BRIDGE)
+    shell("settings", "put", "secure", "accessibility_enabled", "1")
+    time.sleep(2)
+    print("Testing", mode, flush=True)
+    result = shell("am", "instrument", "-w", "-e", "mode", mode, HOST + "/.Runner")
+    print(result, flush=True)
+    if "result=PASS " + mode not in result:
+        raise AssertionError(f"Cross-app check failed in mode {mode}")
+
+
+if __name__ == "__main__":
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not any(
+            shell("getprop", key) == "1" for key in ("ro.kernel.qemu", "ro.boot.qemu")):
+        raise SystemExit("Use a clean GitHub Actions emulator for this test.")
+    try:
+        for mode in ("empty", "occupied", "wrong", "pending"):
+            run(mode)
+    finally:
+        shell("settings", "delete", "secure", "enabled_accessibility_services")
+        shell("settings", "put", "secure", "accessibility_enabled", "0")
+        shell("am", "force-stop", APP)

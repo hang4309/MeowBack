@@ -8,6 +8,18 @@ import android.view.*
 import android.widget.FrameLayout
 import kotlin.concurrent.thread
 
+/** Preserve selected whitespace, but never retain the calling Intent, its spans or the source draft. */
+internal class SelectionResult(original: String) {
+    private val prefix = original.takeWhile { it.isWhitespace() }
+    private val suffix = original.takeLastWhile { it.isWhitespace() }
+
+    fun forCandidate(text: String): Intent? {
+        if (text.isBlank() || text.length > 12000) return null
+        val replacement: CharSequence = prefix + text.trim() + suffix
+        return Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, replacement)
+    }
+}
+
 /** No automatic network calls. Sender-controlled data only reaches an editable preview. */
 class ShareActivity : Activity(), Host {
     override val ctx: Context get() = this
@@ -15,6 +27,8 @@ class ShareActivity : Activity(), Host {
     private lateinit var editor: Panel
     private var crop: CropView? = null
     private var ended = false
+    private var selection: SelectionResult? = null
+    override val canReplaceSelection: Boolean get() = selection != null && !ended
     private val timer = Handler(Looper.getMainLooper())
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -48,9 +62,17 @@ class ShareActivity : Activity(), Host {
         if (Build.VERSION.SDK_INT >= 33)
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         editor.opened(emptyList())
-        if (state != null) { setIntent(Intent()); return }
         val origin = intent
         setIntent(Intent())
+        if (state != null) {
+            // Never return a different draft after the OS has discarded the original selection.
+            if (origin.action == Intent.ACTION_PROCESS_TEXT) collapse()
+            return
+        }
+        if (origin.action == Intent.ACTION_PROCESS_TEXT) {
+            openSelection(origin)
+            return
+        }
         runCatching {
             when {
                 origin.action == "dev.meowback.android.MANUAL" -> {
@@ -72,6 +94,39 @@ class ShareActivity : Activity(), Host {
                 else -> hint("支持分享纯文本或图片")
             }
         }.onFailure { hint("分享内容无效，请重新分享或手动粘贴") }
+    }
+
+    private fun openSelection(origin: Intent) {
+        val selected = runCatching {
+            require(origin.type == "text/plain")
+            val text = origin.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
+            require(text.isNotBlank() && text.length <= 6000)
+            text to origin.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        }.getOrNull()
+        if (selected == null) {
+            hint("请选择 1 至 6000 个字符的纯文本")
+            collapse()
+            return
+        }
+        val (text, readOnly) = selected
+        if (readOnly) {
+            editor.setText(text)
+        } else {
+            if (callingPackage != null) selection = SelectionResult(text)
+            else hint("当前应用没有请求返回选中的文字，无法直接替换")
+            editor.setSelectionDraft(text.trim())
+        }
+    }
+
+    override fun replaceSelection(text: String) {
+        if (!canReplaceSelection || isFinishing || isDestroyed) return
+        val result = selection?.forCandidate(text) ?: run {
+            hint("请选择有效的英文草稿")
+            return
+        }
+        // Only Android delivers the plain result to the activity that requested it.
+        setResult(RESULT_OK, result)
+        collapse()
     }
 
     private fun loadImage(uri: Uri) {
@@ -105,6 +160,7 @@ class ShareActivity : Activity(), Host {
     override fun collapse() {
         if (ended) return
         ended = true
+        selection = null
         editor.dispose()
         finish()
     }
@@ -118,6 +174,7 @@ class ShareActivity : Activity(), Host {
     override fun onDestroy() {
         timer.removeCallbacksAndMessages(null)
         unregisterReceiver(receiver)
+        selection = null
         if (!ended) editor.dispose()
         ended = true
         super.onDestroy()

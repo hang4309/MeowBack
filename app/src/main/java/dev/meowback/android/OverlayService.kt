@@ -52,7 +52,10 @@ class OverlayService : Service(), Host {
             when(i.action) {
                 Intent.ACTION_SCREEN_OFF -> { locked = true; clear() }
                 Intent.ACTION_USER_PRESENT -> { locked = false; showBall() }
-                UPDATE_ACTION -> { editor?.changed(); if (!Settings.canDrawOverlays(c)) stopSelf() }
+                UPDATE_ACTION -> {
+                    editor?.changed()
+                    if (!Settings.canDrawOverlays(c)) stopSelf() else pendingChanged()
+                }
             }
         }
     }
@@ -182,9 +185,10 @@ class OverlayService : Service(), Host {
         p.gravity = Gravity.TOP or Gravity.LEFT
         p.x = if (prefs.getBoolean("right",true)) mx else 0
         p.y = (prefs.getFloat("y",0.47f)*my).roundToInt().coerceIn(0,my)
+        val staged = editor?.awaitingTap() == true
         val ball = ImageButton(ctx).apply {
-            setImageDrawable(ctx.cat())
-            contentDescription = "喵击，点开回复，长按管理"
+            setImageDrawable(if (staged) ctx.getDrawable(R.drawable.fill_badge) else ctx.cat())
+            contentDescription = if (staged) "确认填入 X 草稿，长按可撤销" else "喵击，点开回复，长按管理"
             background = null
             setPadding(ctx.dp(5),ctx.dp(5),ctx.dp(5),ctx.dp(5))
             setOnClickListener { open() }
@@ -228,6 +232,12 @@ class OverlayService : Service(), Host {
         runCatching { d.show() }.onFailure { hint("请检查悬浮权限"); stopSelf() }
     }
     private fun menu() {
+        if (editor?.awaitingTap() == true) {
+            editor?.revokePending()
+            showBall()
+            hint("已撤销待填，英文稿仍在")
+            return
+        }
         show(AlertDialog.Builder(ctx).setTitle("喵击").setItems(arrayOf("暂停悬浮球","清空本轮","设置","关闭悬浮球")) { _,i ->
             when(i) {
                 0 -> { paused=true; clear(); startForeground(NOTIFY,notification()); hint("从通知或设置页恢复") }
@@ -237,13 +247,39 @@ class OverlayService : Service(), Host {
             }
         }.create())
     }
+    override fun pendingChanged() {
+        if (layer is ImageButton && ready()) showBall()
+    }
     private fun open() {
         if (!ready()) return
-        val panel = editor ?: Panel(this).also { editor=it }
-        val targets = if (panel.hasDraft()) emptyList() else ScreenBridge.current?.targets().orEmpty()
-        panel.opened(targets)
+        val panel = editor ?: Panel(this).also { editor = it }
+        val confirmed = panel.takePending()
+        if (confirmed != null) {
+            insert(confirmed.first, confirmed.second, allowStage = false)
+            return
+        }
+        if (panel.shouldInspect()) {
+            // Read the X window before attaching our focusable editor.
+            val bridge = ScreenBridge.current
+            val result = bridge?.inspect() ?: ReadResult()
+            panel.onRead(result, false)
+        } else panel.opened(emptyList())
         sheet()
     }
+    override fun readPost() {
+        if (!ready()) return
+        val panel = editor ?: return
+        panel.revokePending()
+        removeLayer()
+        val ticket = ++epoch
+        main.postDelayed({
+            if (ticket != epoch || !ready() || editor !== panel) return@postDelayed
+            val result = ScreenBridge.current?.inspect() ?: ReadResult(message = "请先开启 X 联动")
+            panel.onRead(result, true)
+            sheet()
+        }, 200)
+    }
+
     private inner class Sheet(val close:()->Unit) : FrameLayout(ctx) {
         private var y0=0f
         private var drag=false
@@ -296,6 +332,13 @@ class OverlayService : Service(), Host {
         runCatching { startActivity(Intent(this,SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure { hint("请从桌面打开喵击设置") }
     }
+    override fun linkSettings() {
+        collapse()
+        runCatching {
+            startActivity(Intent(this, SettingsActivity::class.java)
+                .setAction(SettingsActivity.OPEN_LINK).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        }.onFailure { hint("请在喵击联动里开启「X 读帖与填入」") }
+    }
     override fun capture() {
         val service=ScreenBridge.current ?: run { hint("请先开启 X 识屏，或分享系统截图"); return }
         show(AlertDialog.Builder(ctx).setTitle("截取当前 X 画面？")
@@ -334,18 +377,47 @@ class OverlayService : Service(), Host {
     override fun copy(text:String,collapse:Boolean) {
         if (ctx.copyDraft(text) && collapse) collapse()
     }
-    override fun fill(target:Target,english:String) {
+    override fun fill(target: Target, english: String) = insert(target, english, allowStage = true)
+
+    // Never put a rejected reply on the clipboard. A retry is permitted only
+    // during focus handoff and only before any ACTION_SET_TEXT was attempted.
+    private fun insert(target: Target, english: String, allowStage: Boolean) {
+        if (!ready()) return
+        val panel = editor ?: return
+        val bridge = ScreenBridge.current ?: run {
+            panel.reportFill(InsertResult.NO_ACCESS.message)
+            sheet()
+            return
+        }
+        panel.revokePending()
         removeLayer()
-        val ticket=++epoch
-        main.postDelayed({
-            if (ticket!=epoch || !ready()) return@postDelayed
-            when (ScreenBridge.current?.fill(target,english)) {
-                1 -> hint("已填入，请在 X 核对后自行发送")
-                2 -> hint("未能确认结果，请检查回复框，不会重复写入")
-                else -> if (ctx.copyDraft(english)) hint("未能确认空白回复框，已复制，请手动粘贴")
+        val ticket = ++epoch
+        fun attempt(retry: Boolean) {
+            if (ticket != epoch || !ready() || editor !== panel || ScreenBridge.current !== bridge) return
+            val outcome = bridge.insert(target, english)
+            when {
+                outcome == InsertResult.FILLED -> {
+                    clear()
+                    showBall()
+                    hint(outcome.message)
+                }
+                outcome == InsertResult.UNVERIFIED -> {
+                    hint(outcome.message)
+                    showBall()
+                }
+                outcome == InsertResult.RETRY && retry ->
+                    main.postDelayed({ attempt(false) }, 220)
+                allowStage && (outcome == InsertResult.OPEN_REPLY || outcome == InsertResult.RETRY) -> {
+                    panel.stage(target, english)
+                    showBall()
+                    hint("打开这条帖子的空回复框，60 秒内点绿色箭头确认填入。长按撤销。")
+                }
+                else -> {
+                    panel.reportFill(outcome.message)
+                    sheet()
+                }
             }
-            editor?.revokePending()
-            showBall()
-        },270)
+        }
+        main.postDelayed({ attempt(true) }, 180)
     }
 }

@@ -23,6 +23,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 class SettingsActivity : Activity() {
+    companion object { const val OPEN_LINK = "dev.meowback.android.linked.SETUP" }
     private val colors by lazy { Palette(this) }
     private lateinit var body: LinearLayout
     private lateinit var scroll: ScrollView
@@ -52,6 +53,7 @@ class SettingsActivity : Activity() {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { goBack() }
         }
         home()
+        if (state == null && intent.action == OPEN_LINK && ScreenBridge.current == null) explainLink()
     }
 
     private fun goBack() { back?.invoke() ?: finish() }
@@ -63,6 +65,7 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+        scroll.postDelayed({ if (!isDestroyed && !isFinishing) refreshPermissions() }, 500)
     }
 
     override fun onStop() {
@@ -138,11 +141,11 @@ class SettingsActivity : Activity() {
     }
 
     private fun home() {
-        page("喵击  MeowBack")
+        page("喵击联动  ·  1.1")
         val active = Profiles.active(this, false)
         val image = Profiles.active(this, true)
         val accounts = ChatAuth.accounts(this)
-        body.add(label("用中文说想法，挑一句英文回复。", 16, false, colors.muted), 10)
+        body.add(label("在 X 打开空回复框，点小猫读帖。写中文，选英文，自己发送。", 16, false, colors.muted), 10)
         card("模型连接") {
             if (active == null) note("还没选择模型。登录 ChatGPT 或配置自己的 API。")
             else {
@@ -167,13 +170,10 @@ class SettingsActivity : Activity() {
             toggleOverlay = btn("", true) { toggleBall() }.also { add(it) }
             note("长按小猫可暂停或关闭。系统回收服务后，可在这里重新开启。")
         }
-        card("识屏与回填   ·   可选") {
+        card("X 读帖与填入") {
             statusRead = label("", 14, false, colors.muted).also { add(it) }
-            add(btn("管理无障碍授权") {
-                confirm("仅用于 X（com.twitter.android）", "开启后，点小猫可读取 X 可见文字，主动圈图时截取一帧。生成时只将选中的材料、观点与风格发往所选模型。回填只尝试写入确认过的空回复框，发布由你完成。\n\n无需此权限也能粘贴或分享。", "去系统设置") {
-                    openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-            })
+            add(btn("管理 X 联动权限") { explainLink() })
+            note("也可以在支持选中文字的输入框里选中中文，点「喵击 · 翻译」，选好英文后替换选区。无需无障碍权限。")
         }
         card("直接试用") {
             row(btn("手动输入") { manual(false) }, btn("离线样例") { manual(true) })
@@ -181,6 +181,12 @@ class SettingsActivity : Activity() {
             add(btn("查看用量与隐私") { usagePage() })
         }
         refreshPermissions()
+    }
+
+    private fun explainLink() {
+        confirm("开启 X 读帖与填入", "在系统无障碍设置里选择「喵击联动 · X 读帖与填入」。点猫时读取当前 X 帖子，点填入时重新核对原帖和空白回复框。不会自动发送、覆盖草稿或自动截图。\n\n仅在你点圈图并确认后截取一帧。点生成会把选定材料和观点发给所选模型。可以随时在同一位置关闭。", "去系统设置") {
+            openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
     }
 
     private fun manual(sample: Boolean) {
@@ -201,7 +207,7 @@ class SettingsActivity : Activity() {
             else -> "需要允许显示在其他应用上层，才能随时点开小猫。"
         }
         toggleOverlay?.text = if (live) "关闭悬浮球" else if (allowed) "开启悬浮球" else "允许悬浮显示"
-        statusRead?.text = if (ScreenBridge.current == null) "未启用 · 可用粘贴或系统分享" else "已连接 · 仅 X（com.twitter.android）"
+        statusRead?.text = if (ScreenBridge.current == null) "未开启 · 在无障碍设置里启用「喵击联动 · X 读帖与填入」" else "已连接 · 点猫自动读帖，选好英文点「填入 X」"
     }
 
     private fun toggleBall() {

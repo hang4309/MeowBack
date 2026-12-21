@@ -17,6 +17,19 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.view.accessibility.AccessibilityWindowInfo as Win
 
+data class ReadResult(val targets: List<Target> = emptyList(), val message: String = "")
+
+enum class InsertResult(val message: String) {
+    FILLED("已填入 X 草稿，请核对后自行发送"),
+    UNVERIFIED("已尝试写入，请检查 X 回复框。不会再写一次"),
+    RETRY("回复框还没有焦点。点一下 X 里的空回复框后再试"),
+    OPEN_REPLY("请在 X 打开这条帖子的回复框"),
+    UNSAFE("当前不是唯一可写的 X 回复框，请打开原帖的空白回复框"),
+    OCCUPIED("回复框里已有内容，喵击不会覆盖草稿"),
+    WRONG_TARGET("原帖或回复对象未匹配，请让原帖和回复对象显示在屏幕上"),
+    NO_ACCESS("请检查喵击的无障碍权限，并全屏打开 X")
+}
+
 /**
  * No text-event subscription, scrolling, stored nodes or background snapshots.
  * Calls arrive only from the app's own explicit overlay actions on the main thread.
@@ -27,8 +40,13 @@ class ScreenBridge : AccessibilityService() {
         var current: ScreenBridge? = null
             private set
         var onLeave: (() -> Unit)? = null
-        private val rowId = Regex("""(?i)^(?:tweet|tweet_view|tweet_row|tweet_container|timeline_item|post_card|status_row)$""")
-        private val skipId = Regex("""(?i)toolbar|bottom_nav|navigation_bar|tab_bar|action_bar|like_count|retweet_count|reply_count|view_count|bookmark_count|tweet_stat|timestamp""")
+        private val rowId = Regex("""(?i)^(?:tweet|tweet_view|tweet_row|tweet_container|timeline_item|post_card|status_row|tweet_cell|tweet_detail|tweet_item|post_row)$""")
+        private val skipId = Regex("""(?i)toolbar|bottom_nav|navigation_bar|tab_bar|action_bar|like_count|retweet_count|reply_count|view_count|bookmark_count|tweet_stats?(?:$|_)|timestamp|tweet_actions|composer_controls|bottom_bar|navigation_rail|tab_layout|tweet_footer|tweet_metrics|tweet_action_bar|verified_badge|profile_image|profile_avatar""")
+        private val bodyId = Regex("""(?i)^(?:tweet_text|tweet_body|tweet_content_text|post_text|status_text|tweet_text_view|tweet_detail_text|tweet_text_content)$""")
+        private fun editorLabel(n: Node): String = listOfNotNull(
+            n.viewIdResourceName?.substringAfterLast('/'), n.hintText, n.contentDescription,
+            if (n.isShowingHintText) n.text else null
+        ).joinToString(" ")
     }
 
     private var session = 0L
@@ -70,15 +88,31 @@ class ScreenBridge : AccessibilityService() {
         val list = windows
         return try { f(list) } finally { list.forEach { it.recycle() } }
     }
-    private fun permitted(list: List<Win>): Win? {
+    private fun permitted(list: List<Win>, allowSheet: Boolean = false): Win? {
         if (current !== this || getSystemService(KeyguardManager::class.java).isKeyguardLocked) return null
-        val app = list.singleOrNull { it.type == Win.TYPE_APPLICATION } ?: return null
+        val apps = list.filter { it.type == Win.TYPE_APPLICATION }
+        val app = apps.singleOrNull() ?: run {
+            // A separate, focused reply sheet can sit above the same X activity. Never read
+            // the underlying tree, combine windows, or permit a second app or split screen.
+            if (!allowSheet || apps.size != 2) return null
+            val sheet = apps.singleOrNull { it.isFocused } ?: return null
+            val behind = apps.single { it.id != sheet.id }
+            if (behind.isInPictureInPictureMode || behind.layer >= sheet.layer) return null
+            val outer = Rect().also { behind.getBoundsInScreen(it) }
+            val inner = Rect().also { sheet.getBoundsInScreen(it) }
+            if (inner.isEmpty || !outer.contains(inner)) return null
+            val base = behind.root ?: return null
+            try {
+                if (base.packageName?.toString() != X || base.windowId != behind.id) return null
+            } finally { base.recycle() }
+            sheet
+        }
         if (!app.isFocused && !app.isActive) return null
         if (app.isInPictureInPictureMode) return null
         return app
     }
     private fun <T> withX(f: (Node, Rect) -> T): T? = useWindows { list ->
-        val w = permitted(list) ?: return@useWindows null
+        val w = permitted(list, allowSheet = true) ?: return@useWindows null
         val root = w.root ?: return@useWindows null
         try {
             if (root.packageName?.toString() != X || root.windowId != w.id) return@useWindows null
@@ -95,6 +129,7 @@ class ScreenBridge : AccessibilityService() {
         val parts = mutableListOf<Piece>()
         var count = 0
         var editorCount = 0
+        var privateField = false
         var editor: Node? = null
         var complete = true
         var chars = 0
@@ -110,25 +145,29 @@ class ScreenBridge : AccessibilityService() {
             if (n.isEditable || n.isPassword) {
                 if (visible) {
                     editorCount++
-                    if (editorCount == 1 && !n.isPassword && n.isEditable) editor = Node.obtain(n)
+                    if (n.isPassword || TweetParser.forbiddenEditor(editorLabel(n))) privateField = true
+                    else if (editorCount == 1 && n.isEditable) editor = Node.obtain(n)
                 }
                 return
             }
             val id = n.viewIdResourceName.orEmpty().substringAfterLast('/')
             if (skipId.containsMatchIn(id) || n.className?.endsWith("Toolbar") == true) return
             val quoted = quote || id.contains("quote", true)
-            val group = if (!quoted && (rowId.matches(id) || n.collectionItemInfo != null)) count else row
+            val group = if (!quoted && row == 0 && (rowId.matches(id) || n.collectionItemInfo != null)) count else row
             val before = parts.size
+            val editorsBefore = editorCount
             for (i in 0 until n.childCount) {
                 if (!complete) break
                 val child = n.getChild(i) ?: continue
                 try { visit(child, screen, depth + 1, group, quoted) } finally { child.recycle() }
             }
-            if (!visible || n.className?.endsWith("Button") == true || n.isCheckable) return
+            if (!visible || n.isCheckable || parts.size != before || editorCount > editorsBefore) return
             // Prefer actual leaf labels to merged parent descriptions to suppress duplicates.
             val text = n.text?.toString()?.trim().orEmpty()
-            val desc = if (parts.size == before && text.isEmpty()) n.contentDescription?.toString()?.trim().orEmpty() else ""
+            val desc = if (text.isEmpty()) n.contentDescription?.toString()?.trim().orEmpty() else ""
             val value = text.ifBlank { desc }
+            if (n.className?.endsWith("Button") == true &&
+                !value.contains('@') && !bodyId.matches(id)) return
             if (value.isNotBlank()) {
                 if (value.length > 28000 || chars + value.length > 28000) {
                     complete = false
@@ -136,7 +175,7 @@ class ScreenBridge : AccessibilityService() {
                 }
                 chars += value.length
                 parts += Piece(value, bounds.top, bounds.left, group, quoted,
-                    desc.isNotEmpty() || value.contains('\n'), !screen.contains(bounds))
+                    desc.isNotEmpty(), !screen.contains(bounds), bodyId.matches(id))
             }
         }
     }
@@ -151,37 +190,54 @@ class ScreenBridge : AccessibilityService() {
         }
     }
 
-    fun targets(): List<Target> = runCatching {
-        scan { s, _ -> TweetParser.parse(s.parts, !s.complete || s.editorCount > 0) }.orEmpty()
-    }.getOrDefault(emptyList())
+    fun inspect(): ReadResult = runCatching {
+        scan { s, _ ->
+            if (s.privateField) return@scan ReadResult(message = "已跳过搜索、私信或密码输入界面。请打开要回复的帖子")
+            val targets = TweetParser.parse(s.parts, !s.complete || s.editorCount > 1)
+            val message = when {
+                targets.isEmpty() -> "X 暂未提供正文。请打开帖子详情，让作者和正文可见后再读"
+                !s.complete -> "页面内容较多，请核对要回复的片段"
+                targets.size > 1 -> "选一条要回复的帖子"
+                !targets.first().certain -> "请核对当前可见的帖子"
+                else -> ""
+            }
+            ReadResult(targets, message)
+        } ?: ReadResult(message = "请全屏打开 X 的帖子或回复框，再读取当前帖")
+    }.getOrElse { ReadResult(message = "X 画面正在变化，请稍后重新读取") }
 
     private fun Node.writable(window: Int): Boolean =
         windowId == window && packageName?.toString() == X && isEnabled && isVisibleToUser &&
             isEditable && isFocused && !isPassword && actionList.any { it.id == Node.ACTION_SET_TEXT }
 
-    /**
-     * 0 means no write attempted, 1 means verified, 2 means a write was attempted and
-     * its result must be checked manually. Do not repeat an unverified write.
-     */
-    fun fill(target: Target, english: String): Int {
-        if (english.isBlank() || english.length > 12000 || english.any { it.isISOControl() }) return 0
+    /** No node survives this call. Once ACTION_SET_TEXT is attempted, callers must not retry. */
+    fun insert(target: Target, english: String): InsertResult {
+        if (english.isBlank() || english.length > 12000 || english.any { it.isISOControl() }) return InsertResult.UNSAFE
         var attempted = false
         return try {
             scan { s, window ->
-                val e = s.editor ?: return@scan 0
-                if (!e.refresh() || !e.writable(window)) return@scan 0
-                val label = listOfNotNull(e.viewIdResourceName, e.hintText, e.contentDescription).joinToString(" ")
-                if (!TweetParser.canInsert(target, s.parts, label, s.editorCount, e.text.isNullOrEmpty() || e.isShowingHintText, s.complete))
-                    return@scan 0
-                // Re-check the foreground window and editor after reading surrounding text.
+                if (!s.complete || s.privateField || s.editorCount > 1) return@scan InsertResult.UNSAFE
+                val e = s.editor ?: return@scan if (TweetParser.stillVisible(target, s.parts))
+                    InsertResult.OPEN_REPLY else InsertResult.WRONG_TARGET
+                if (!e.refresh()) return@scan InsertResult.RETRY
+                val label = editorLabel(e)
+                if (!TweetParser.isReplyEditor(label)) return@scan InsertResult.UNSAFE
+                if (!(e.text.isNullOrEmpty() || e.isShowingHintText)) return@scan InsertResult.OCCUPIED
+                if (!TweetParser.canInsert(target, s.parts, label, s.editorCount, true, s.complete))
+                    return@scan InsertResult.WRONG_TARGET
+                if (!e.isFocused) return@scan InsertResult.RETRY
+                if (!e.writable(window)) return@scan InsertResult.UNSAFE
+                // The overlay and the IME can hand off focus while the bounded traversal runs.
                 if (withX { root, _ -> root.windowId } != window ||
-                    !e.refresh() || !e.writable(window) || !(e.text.isNullOrEmpty() || e.isShowingHintText)) return@scan 0
+                    !e.refresh() || !e.writable(window)) return@scan InsertResult.RETRY
+                if (label != editorLabel(e)) return@scan InsertResult.UNSAFE
+                if (!(e.text.isNullOrEmpty() || e.isShowingHintText)) return@scan InsertResult.OCCUPIED
                 val args = Bundle().apply { putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, english) }
                 attempted = true
                 val accepted = e.performAction(Node.ACTION_SET_TEXT, args)
-                if (accepted && e.refresh() && e.writable(window) && e.text?.toString() == english) 1 else 2
-            } ?: 0
-        } catch (_: Exception) { if (attempted) 2 else 0 }
+                if (accepted && e.refresh() && e.writable(window) && e.text?.toString() == english)
+                    InsertResult.FILLED else InsertResult.UNVERIFIED
+            } ?: InsertResult.NO_ACCESS
+        } catch (_: Exception) { if (attempted) InsertResult.UNVERIFIED else InsertResult.NO_ACCESS }
     }
 
     private data class Frame(val id: Int, val bounds: Rect, val safe: Rect)

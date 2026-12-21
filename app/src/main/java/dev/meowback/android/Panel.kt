@@ -41,6 +41,9 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private var api: Api? = null
     private var stale = false
     private var pendingUntil = 0L
+    private var prepared: Pair<Target, String>? = null
+    private var waitingForTarget = false
+    private var needsKeyboard = false
     private var lastProfile: Profile? = null
     private var hasResults = false
     private val toneLabels = linkedMapOf("natural" to "自然", "dry" to "冷幽默", "sarcastic" to "阴阳怪气", "blunt" to "直接开骂", "custom" to "自定义")
@@ -95,6 +98,9 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private val preview = c.label("", 15, true)
     private val contextInputs = column()
     private val candidates = column()
+    private val read = action("读 X 原帖", true) {
+        if (ScreenBridge.current == null) host.linkSettings() else host.readPost()
+    }
     private val manual = action("只翻译我的话") { choose(null, "独立表达", true) }
     private val author = field("回复对象 · @用户名")
     private val original = field("输入或粘贴原帖正文", 6)
@@ -112,7 +118,6 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private val modelList = column()
     private val replies = column()
     private val version = c.label("旧结果 · 上下文或设置已变，请重新生成", 13, true, palette.warn)
-    private val pending = card()
     private val formatHint = c.label("", 13, false, palette.muted)
 
     init {
@@ -140,7 +145,6 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         body.pad(12, 0)
         scroll.addView(body, FrameLayout.LayoutParams(match, wrap))
         root.addView(scroll, LinearLayout.LayoutParams(match, 0, 1f))
-        body.put(pending); pending.show(false)
         body.put(modelList); modelList.show(false)
         body.put(contextCard)
         preview.maxLines = 2
@@ -150,16 +154,17 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         contextCard.put(candidates)
         contextCard.put(photo)
         val sourceTools = row()
+        if (!share) sourceTools.cell(read)
         sourceTools.cell(action("编辑") {
             if (standalone) choose(null, "手动")
             contextInputs.show(contextInputs.visibility != VISIBLE)
         })
+        sourceTools.cell(manual)
         sourceTools.cell(action("粘贴原帖") { paste() })
         if (!share) sourceTools.cell(action("圈图") {
             if (ScreenBridge.current == null) message("请在设置中启用识屏，或从相册分享截图")
             else { abort(); host.capture() }
         })
-        sourceTools.cell(manual)
         contextCard.put(strip(sourceTools), 6)
         contextCard.put(contextInputs)
         contextInputs.put(author, 8)
@@ -326,7 +331,14 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
             original.value().isNotEmpty() -> "$who$quoteTag   ${original.value()}"
             image != null -> "已选裁剪图 · 生成时发送"
             candidates.childCount > 0 -> "选择要回复的帖子 · 仅含可见部分"
-            else -> "原帖 · 粘贴正文或选择独立表达"
+            !share && ScreenBridge.current == null -> "开启 X 联动，点猫就能读取当前帖子"
+            !share -> "打开 X 的回复框，再点「读 X 原帖」"
+            else -> "原帖 · 可编辑正文或选择独立表达"
+        }
+        read.text = when {
+            ScreenBridge.current == null -> "开启 X 联动"
+            lock != null -> "换帖"
+            else -> "读 X 原帖"
         }
         manual.text = if (standalone) "✓ 独立表达" else "只翻译我的话"
         badge.text = "$source · ${p?.model ?: "选模型"}"
@@ -357,6 +369,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     }
     private fun choose(t: Target?, from: String, solo: Boolean = false, bytes: ByteArray? = null) {
         edited()
+        waitingForTarget = false
         filling = true
         lock = t?.takeIf { from == "X" }
         standalone = solo
@@ -381,30 +394,99 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         extra.show(false)
         contextInputs.show(false)
         candidates.removeAllViews()
+        if (from == "X") needsKeyboard = !hasResults && intent.value().isEmpty()
         filling = false
         updateSummary()
         scroll.scrollTo(0, 0)
     }
     fun opened(targets: List<Target>) {
         if (disposed) return
-        if (pendingUntil != 0L && SystemClock.elapsedRealtime() >= pendingUntil) revokePending()
         if (profile() != lastProfile) changed()
-        if (hasDraft()) return
+        if (share) { updateSummary(); return }
+        onRead(ReadResult(targets), false)
+    }
+
+    fun setSelectionDraft(text: String) {
+        if (disposed || !share) return
+        choose(null, "选中文字", true)
+        intent.setText(text)
+        intent.setSelection(text.length)
+        message("生成后点「替换选中内容」，只改选中的文字。")
+    }
+
+    // The original remains pinned once the user has started writing. A later
+    // explicit refresh can change the post without dropping their opinion.
+    internal fun shouldInspect(): Boolean = !state.busy && !standalone && image == null &&
+        (lock != null || (original.value().isBlank() && author.value().isBlank() &&
+            quotation.value().isBlank() && parents.all { it.value().isBlank() }))
+
+    private fun matches(a: Target, b: Target) =
+        a.author.equals(b.author, true) && a.text == b.text && a.quote == b.quote
+
+    internal fun onRead(result: ReadResult, force: Boolean) {
+        if (disposed || share) return
+        if (profile() != lastProfile) changed()
+        val targets = result.targets
+        waitingForTarget = false
+        val pinned = lock
+        val active = hasResults || state.busy || intent.value().isNotBlank()
         candidates.removeAllViews()
-        if (targets.isEmpty()) { updateSummary(); return }
-        if (targets.size == 1 && targets[0].certain) {
-            choose(targets[0], "X")
-        } else {
-            candidates.removeAllViews()
-            targets.forEachIndexed { i, t ->
-                candidates.put(action("${i+1} · ${t.author}  ${t.text.take(110)}${if (t.quote.isNotBlank()) "  [引用]" else ""}") {
-                    choose(t, "X")
-                    if (!t.certain || t.quote.isNotBlank()) contextInputs.show(true)
-                }, 5)
-            }
+        if (!force && (!shouldInspect() || (pinned != null && active))) {
             updateSummary()
+            if (pinned != null && active && targets.isNotEmpty() && targets.none { matches(it, pinned) }) {
+                message("保留了上一帖的草稿。点「换帖」可带着观点重新读帖。")
+            }
+            return
+        }
+        if (targets.isEmpty()) {
+            if (!active && pinned != null && !force) choose(null, "手动")
+            updateSummary()
+            message(result.message)
+            return
+        }
+        if (targets.size == 1 && targets[0].certain) {
+            if (pinned != null && matches(pinned, targets[0])) {
+                updateSummary()
+                message("已核对当前原帖")
+            } else choose(targets[0], "X")
+            return
+        }
+        if (pinned != null && !active && !force) choose(null, "手动")
+        waitingForTarget = true
+        targets.forEachIndexed { i, t ->
+            val summary = t.text.replace('\n', ' ').take(105)
+            candidates.put(action("${i+1} · ${t.author}  $summary${if (t.quote.isNotBlank()) "  [引用]" else ""}") {
+                choose(t, "X")
+                focusOpinion()
+            }, 5)
+        }
+        if (force && hasDraft()) candidates.put(action("取消换帖，保留原内容") {
+            candidates.removeAllViews()
+            waitingForTarget = false
+            updateSummary()
+            message("")
+        }, 5)
+        updateSummary()
+        message(result.message.ifBlank { "点选要回复的帖子，只会使用你选中的内容。" })
+        scroll.scrollTo(0, 0)
+    }
+
+    internal fun focusOpinion() {
+        if (!needsKeyboard || disposed || !isAttachedToWindow || !hasWindowFocus()) return
+        needsKeyboard = false
+        if (lock == null || waitingForTarget || state.busy || hasResults || intent.value().isNotEmpty()) return
+        if (intent.requestFocus()) {
+            c.getSystemService(InputMethodManager::class.java).showSoftInput(intent, InputMethodManager.SHOW_IMPLICIT)
         }
     }
+
+    override fun onWindowFocusChanged(focused: Boolean) {
+        super.onWindowFocusChanged(focused)
+        if (focused && needsKeyboard) post { focusOpinion() }
+    }
+
+    internal fun reportFill(reason: String) { message(reason) }
+
     fun setImage(bytes: ByteArray) { if (!disposed) choose(null, "图片", bytes = bytes) }
     fun setText(text: String) {
         if (disposed) return
@@ -444,6 +526,11 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
     private fun generate(note: String = "", previous: String = "") {
         if (disposed || state.busy) return
         if (localDemo) { reset(); return }
+        if (waitingForTarget) {
+            message("请先点选要回复的帖子")
+            scroll.smoothScrollTo(0, 0)
+            return
+        }
         val p = profile() ?: return host.settings()
         if (p != lastProfile) { changed(); message("连接已变化，请确认发送地址后重试"); return }
         if (intent.value().isBlank()) { message("先输入你的观点"); intent.requestFocus(); return }
@@ -602,14 +689,22 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
                 }
             }
             val controls = row()
-            val canFill = selected != null && !share && !localDemo && ScreenBridge.current != null
+            val canFill = selected != null && !share && !localDemo
+            val canReplace = host.canReplaceSelection && !localDemo
             if (canFill) {
-                controls.cell(action("填入", true) {
-                    withDraft(true) { text -> revokePending(); host.fill(selected, text) }
+                controls.cell(action("填入 X", true) {
+                    withDraft(true) { text ->
+                        if (waitingForTarget) message("请先完成换帖")
+                        else if (ScreenBridge.current == null) host.linkSettings()
+                        else { revokePending(); host.fill(selected, text) }
+                    }
                 })
-                controls.cell(action("暂存待填") { withDraft(true) { text -> stage(selected, text) } })
+            } else if (canReplace) {
+                controls.cell(action("替换选中内容", true) {
+                    withDraft(true) { text -> host.replaceSelection(text) }
+                })
             }
-            controls.cell(action(if (share) "复制并关闭" else "复制并收起", !canFill) {
+            controls.cell(action(if (share) "复制并关闭" else "复制并收起", !canFill && !canReplace) {
                 withDraft { text -> host.copy(text, true) }
             })
             controls.cell(action("复制") { withDraft { text -> host.copy(text, false) } })
@@ -625,32 +720,32 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
         }
     }
 
-    private val expire = Runnable { revokePending() }
-    private fun stage(target: Target, text: String) {
+    private val expire = Runnable {
         revokePending()
+        host.pendingChanged()
+    }
+
+    internal fun stage(target: Target, text: String) {
+        revokePending()
+        if (disposed || stale || lock != target) return
+        prepared = target to text
         pendingUntil = SystemClock.elapsedRealtime() + 60_000
-        pending.put(c.label("待填入 · ${target.author} · 60 秒内有效", 14, true))
-        pending.put(c.label(text, 15), 5)
-        val controls = row()
-        controls.cell(action("确认填入", true) {
-            val usable = pendingUntil > SystemClock.elapsedRealtime() && lock == target && !stale && !state.busy
-            revokePending()
-            if (usable) host.fill(target, text) else message("暂存已失效，请重新选择")
-        })
-        controls.cell(action("撤销") { revokePending() })
-        pending.put(controls, 6)
-        pending.show(true)
         main.postDelayed(expire, 60_000)
-        c.hint("请打开原帖的回复框，再点猫确认填入")
-        scroll.scrollTo(0, 0)
-        host.collapse()
+    }
+
+    internal fun awaitingTap(): Boolean = prepared != null && !disposed && !stale &&
+        SystemClock.elapsedRealtime() < pendingUntil && lock == prepared?.first && lastProfile == profile()
+
+    internal fun takePending(): Pair<Target, String>? {
+        val result = if (awaitingTap()) prepared else null
+        revokePending()
+        return result
     }
 
     fun revokePending() {
         main.removeCallbacks(expire)
         pendingUntil = 0
-        pending.removeAllViews()
-        pending.show(false)
+        prepared = null
     }
 
     fun demo() {
@@ -669,6 +764,7 @@ class Panel(val host: Host) : FrameLayout(host.ctx) {
 
     private fun reset() {
         state.reset()
+        needsKeyboard = false
         localDemo = false
         stale = false
         hasResults = false
