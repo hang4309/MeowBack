@@ -1,8 +1,10 @@
-# MeowBack · 喵击
+# MeowBack 1.1 · 喵击联动
 
 [简体中文](README.zh-CN.md) · [Test record / 验收记录](STATUS.md) · [MITNC-1.0](LICENSE)
 
-**[Download the signed Android preview](https://github.com/hang4309/MeowBack/releases/download/v1.0.0-preview.1/MeowBack-1.0.0.apk)** · Android 11+ · [Release notes and SHA-256](https://github.com/hang4309/MeowBack/releases/tag/v1.0.0-preview.1)
+Android 11+ · **[MeowBack-1.1.3-APK.zip](https://github.com/hang4309/MeowBack/raw/refs/heads/downloads/MeowBack-1.1.3-APK.zip)** · [Integration checks and limitations](STATUS.md)
+
+Extract the ZIP and open the APK on your Android device. Use the 1.1.3 link above for the linked editor. The 1.0 preview on Releases uses a separate package.
 
 Write in Chinese without leaving the post you're replying to. MeowBack is a native Android floating editor for X. It turns your own words into three English drafts with Chinese back-translations. Pick a draft, edit it, then post it yourself.
 
@@ -12,13 +14,20 @@ Write in Chinese without leaving the post you're replying to. MeowBack is a nati
 
 This example is built in for offline practice. Live suggestions depend on the selected model. The app UI is in Simplified Chinese. This is an independent project.
 
-## Try it in a minute
+## Reply inside X
 
-1. Install a signed APK on Android 11 or newer. Open **喵击 → 直接试用 → 离线样例** to edit or copy the sample. No account, network or overlay permission is needed for this step.
-2. Choose **one** connection below. The bottom of the editor shows the route, receiving host and whether an image is attached.
-3. Select **手动输入** and paste a post, or share plain text or a screenshot from Android. X may share only a URL. In that case, paste the text or share an image. MeowBack never fetches the link.
-4. Type or dictate your opinion with your keyboard. Choose a tone, then tap **生成 3 条**. Compare a faithful version, an idiomatic rewrite and a short alternative. If the model asks a question, clarify your opinion before generating again.
-5. Edit an English draft directly. Use **刷新回译** to update its meaning, or request a shorter, sharper or more conversational rewrite. Each new model request may consume usage. Copy the result and review it in X.
+**First run** — 1.1 uses a separate package, `dev.meowback.android.linked`, so you can keep 1.0 installed. Stop the old bubble. In **喵击联动**, connect your model, allow the overlay and tap **开启悬浮球**. Tap **管理 X 联动权限** and enable **喵击联动 · X 读帖与填入** in Android Accessibility settings.
+
+1. Open an empty reply composer in X with the original post and recipient visible.
+2. Tap the floating cat. One clear post is selected automatically. Choose the intended post if there are several.
+3. Type or dictate your thoughts in Chinese inside the overlay. Tap **生成 3 条**.
+4. Tap **填入 X** under your favorite English draft. Check the text in X and send it yourself. You do not have to write a draft in X first, capture a screenshot or use the clipboard.
+
+If you chose your reply before opening the composer and MeowBack can still identify the post, the cat changes to a green arrow. Open the matching empty reply box and tap the arrow within 60 seconds. Long-press to cancel. The app will explain why it stopped if the post, recipient or empty editor cannot be verified. Accessibility information varies by X version.
+
+**Translate a selection** — In editors supporting Android text processing, select Chinese text and choose **喵击 · 翻译** in the text menu. Generate alternatives and tap **替换选中内容** to replace just the selection. No overlay or Accessibility permission is needed. Cancel to leave the text alone. Read-only selections become post context. Apps with custom text menus may omit this action.
+
+**Try offline** — Use **直接试用 → 离线样例** to edit the built-in example. Manual entry and Android sharing are still available. Shared links are never fetched automatically.
 
 ## Connect a model
 
@@ -34,8 +43,8 @@ For a custom service, supply the root path without the final endpoint. If the se
 ## Optional controls
 
 - **悬浮球** opens the system overlay permission. Return and tap **开启悬浮球**. Drag the cat to either edge. Tap to write, drag the panel header to move it or use **缩放**. Long-press the cat to pause, clear the draft, open settings or stop. The notification can resume or stop the service.
-- **识屏与回填** uses Android Accessibility only with your consent. The reader checks visible X content in `com.twitter.android` on demand. Select a post when there are several. Tap **新一条** before changing posts. A visible fragment can lack context.
-- **填入** requires a verified, single, focused empty reply box and matching post. If the checks fail before writing, the English draft goes to the clipboard. If verification after writing fails, inspect the box before pasting. **暂存待填** allows 60 seconds to open the reply box and confirm. Nothing is sent automatically.
+- **换帖** re-reads the current visible post in X. Before you type, reopening follows the screen. Once you write something, the post stays pinned until you choose to switch. **新一条** asks before discarding the session. **清空** asks before clearing just your opinion. Tap **保留** to cancel either action.
+- **填入 X** requires a single visible, focused, empty and writable reply box in `com.twitter.android` with a matching post and recipient. Existing reply text is excluded from model input. If an attempted write cannot be verified, check the field yourself. The app never automatically repeats the write or silently copies the draft. Editing the Chinese input requires a fresh generation. You can edit an English draft, including line breaks, before filling it.
 - **圈图** requests a single X frame. Drag to select, preview, drag again to black out sensitive areas, then tap **使用选区**. Only the selected image is attached on generation. If capture is blocked, share a permitted image or use text. Shared image input is limited to 12 MiB. Output is re-encoded to at most 1600 pixels on the longer edge and 3 MiB.
 
 ## Privacy and limitations
